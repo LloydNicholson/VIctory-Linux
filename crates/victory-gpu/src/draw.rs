@@ -733,24 +733,6 @@ pub(crate) static HEAP_TEXTURES_WAITING: AtomicU64 = AtomicU64::new(0);
 /// (`crate::resource::room`), for the memory line.
 pub(crate) static HEAP_TEXTURES_FULL: AtomicU64 = AtomicU64::new(0);
 
-/// Slots of textures the host writes that the heap pass found with no host
-/// copy (nothing had used them), and of those the host copies it made
-/// (`VICTORY_MAKE_HOST_WRITTEN=1`), since the start.
-pub(crate) static HOST_WRITTEN_WAITING: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-
-/// How many such host copies one heap pass makes at most.
-const MAKE_HOST_WRITTEN_A_PASS: usize = 8;
-
-/// Whether the heap pass makes the host copy of a texture the host writes
-/// that shaders pick by index and nothing has used yet. Off by default (the
-/// pass leaves it to its first use, as before); `VICTORY_MAKE_HOST_WRITTEN=1`:
-/// made, [`MAKE_HOST_WRITTEN_A_PASS`] a pass. Tattoo test 3 (2026-11-28): the
-/// tattoo shop's Colored and Shaded layers never showed.
-fn make_host_written() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_MAKE_HOST_WRITTEN").is_some_and(|v| v == "1"))
-}
-
 /// Frames after a whole upload of a texture picked by index at which its
 /// memory is looked at again, each counted from the look before.
 const RECHECK_FRAMES: [u64; 5] = [4, 12, 40, 120, 400];
@@ -2574,7 +2556,6 @@ impl State {
             )
         };
         let began = std::time::Instant::now();
-        let mut made_this_pass = 0usize;
         BAKE_SERVED.store(0, Ordering::Relaxed);
         let mut served = true;
         for (index, write) in due {
@@ -2679,36 +2660,6 @@ impl State {
                 && crate::resource::buffer_bytes(object as This).is_none()
                 && !crate::resource::title_fills(object as This)
             {
-                // But one that nothing has used yet may be one that shaders
-                // both write and read by index alone (a tattoo layer drawn
-                // into a texture the skin then samples): no table, no target
-                // binding, so no use ever comes, its slots stay null for good
-                // and the skin shows a stand-in or nothing
-                // (`VICTORY_MAKE_HOST_WRITTEN=1`: made here, a few a pass).
-                if crate::resource::host_waits(object as This) {
-                    let n = HOST_WRITTEN_WAITING[0].fetch_add(1, Ordering::Relaxed);
-                    let make = make_host_written() && made_this_pass < MAKE_HOST_WRITTEN_A_PASS;
-                    if n < 64 || n.is_multiple_of(1000) || make {
-                        tracing::info!(
-                            slot = index,
-                            texture = format_args!("{object:#x}"),
-                            desc = crate::resource::describe(object as This),
-                            seen = n + 1,
-                            make,
-                            "a texture the host writes, picked by index, has no host copy yet (nothing used it)"
-                        );
-                    }
-                    if make {
-                        made_this_pass += 1;
-                        if crate::resource::host_copy(object as This).is_some() {
-                            HOST_WRITTEN_WAITING[1].fetch_add(1, Ordering::Relaxed);
-                        }
-                    } else if make_host_written() {
-                        // Past this pass's few: due again next frame.
-                        host.texture_slot_later(index, write, frame, 1);
-                        continue;
-                    }
-                }
                 host.texture_slot_done(index, write, None);
                 continue;
             }
