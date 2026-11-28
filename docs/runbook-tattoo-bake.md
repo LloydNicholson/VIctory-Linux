@@ -122,9 +122,27 @@ The user allowed stopping and starting the game at will. Claude drives it itself
   shots; at the counter, hold LT and confirm "TATTOOS & PIERCINGS (Y)" before pressing Y. Wait ~15 s for the menu
   before pressing Down, or presses get lost.
 
-## WHERE IT STANDS (2026-11-28 13:00; read this first)
+## A/B RESULT (2026-11-28 15:45): the 13:00 "fix" does NOT fix it; read this first
 
-**Fixed in tests.** Branch `claude/tattoo-ops-listing`, tip `3e626da4`, **not pushed** (push to origin AND forgejo).
+Plain config (no bake log), alternating, same exe (tip `13dd1903`); montages in `/mnt/gen3-nvme/victory-capture/ab/`:
+
+| Run | Torso | Back | Arm Colored | Arm Shaded |
+|---|---|---|---|---|
+| old-1 (`VICTORY_BAKE_RECHECK=1`) | ok | ok | bare | bare |
+| fix-1 (default) | bare+shiny | bare+shiny | bare+shiny | bare+shiny |
+| old-2 | bare | ok | ok | ok |
+| fix-2 | bare | ok | ok | ok |
+
+So cause 3 below is **not** shown to be the cause (the 3 of 3 good runs were luck), and fix-1 shows the
+"bare + shiny skin everywhere" mode again. Not known whether `3e626da4` (bake slots skip the recheck; prelude
+uploads set `holds`) made that mode likelier: one run. Consider reverting `3e626da4`'s behaviour (the `holds`
+change makes `texture::unchanged` true for more textures, so the pass leaves more alone) before anything else.
+Next: a FAILING run with the bake log on (`play-tattoo-auto.conf`), then the `fate` of the art slots in the zero
+bake. The bake target f27 is all zeros in bad bakes; why the art reads empty is still open.
+
+## WHERE IT STOOD (2026-11-28 13:00; superseded by the A/B result above)
+
+**Thought fixed in tests (wrong, see above).** Branch `claude/tattoo-ops-listing`, tip `3e626da4`, **not pushed** (push to origin AND forgejo).
 The launcher exe (`target/x86_64-pc-windows-msvc/diag/victory.exe`) is built from that tip. Shop visits (Torso
 Winged Tiger, Back Battle Royale, Right Arm Man's Ruin Colored + Shaded) came out right in **3 of 3 runs** with
 the tip: two with the bake log, one with `play-tattoo-plain.conf` (no bake log, closest to normal play). Before the
