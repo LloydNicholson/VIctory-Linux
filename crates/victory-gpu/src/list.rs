@@ -780,6 +780,11 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
         }
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
+        #[cfg(feature = "diagnostics")]
+        for b in barriers.iter().filter(|b| b.kind == 1) {
+            crate::capture::note_atlas_write(b.first as usize, "aliasing barrier (as before)", std::ptr::from_ref(list) as usize);
+            crate::capture::note_atlas_write(b.second as usize, "aliasing barrier (as after)", std::ptr::from_ref(list) as usize);
+        }
         let mut host: Vec<Barrier> = barriers
             .iter()
             .filter_map(|b| host_barrier(list, b))
