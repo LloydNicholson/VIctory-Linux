@@ -675,6 +675,12 @@ pub(crate) fn watch_atlases(frame: u64) {
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     for (resource, copy) in &recent {
         let texture = &copy.texture;
+        // Level 2 must exist (an atlas of fewer levels gave a footprint of
+        // garbage, and the hash read past the mapping: crash at world load).
+        // SAFETY: a live resource.
+        if unsafe { texture.GetDesc() }.MipLevels < 3 {
+            continue;
+        }
         let Ok(list) = host.new_list() else { return };
         let state = D3D12_RESOURCE_STATES(crate::host::legal_state(texture, copy.state.load(std::sync::atomic::Ordering::Relaxed)) as i32);
         let source = D3D12_RESOURCE_STATE_COPY_SOURCE;
@@ -695,6 +701,10 @@ pub(crate) fn watch_atlases(frame: u64) {
         let Some((buffer, footprint)) = read else { continue };
         let f = footprint.Footprint;
         let bytes = f.RowPitch as usize * (f.Height as usize).div_ceil(4);
+        // SAFETY: a live buffer.
+        if bytes == 0 || bytes as u64 > unsafe { buffer.GetDesc() }.Width {
+            continue;
+        }
         let mut data = std::ptr::null_mut();
         // SAFETY: the copy ran (as for the target dumps); the mapping spans
         // the footprint's block rows.
