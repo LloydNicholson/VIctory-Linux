@@ -142,6 +142,12 @@ from it, so **the fix is on in the launcher now**.
 - The evening's art changes are now **opt-in** (no effect in A/B): `VICTORY_BAKE_REUPLOAD=1`,
   `VICTORY_BAKE_SUBMIT_READ=1`, `VICTORY_PRELUDE_HOLDS=1`, `VICTORY_BAKE_RECHECK=0`.
 
+**Session check 18:30 (light log, fix on, one session):** 26 bakes (Torso, Back, Man's Ruin Colored + Shaded, then
+13 arm tattoos x 2 styles), **0 empty atlases**; visit montage all right (`/mnt/gen3-nvme/victory-capture/ab3/`).
+The two light-log runs without the fix (17:15, 17:22) each had a bare item (Torso / arm). Frame rate unchanged
+(median 15.0 fps vs 15.2 and 15.4 without the fix). The longer window is bound ~2 million times in a few minutes
+(most root views, not just the bake's): memory cost not measured yet. Still to do for certainty: the plain-speed A/B.
+
 **Next (in this order):**
 1. A/B, alternating, same exe, plain speed: `play-tattoo-plain.conf` (fix on) vs `play-tattoo-plain-old.conf`
    (`VICTORY_ROOT_REACH_KB=0`). Aim for 4+ runs each. Without the fix, plain runs failed 5 of 6 today. Montages:
