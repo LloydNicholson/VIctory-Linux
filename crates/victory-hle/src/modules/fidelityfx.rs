@@ -293,9 +293,12 @@ fn load(dir: &Path) -> Result<(Host, String), String> {
     Ok((host, version))
 }
 
+/// An FSR 4 provider (`4.x`): 4.1.2 where the driver has it; under Proton
+/// (Proton-CachyOS 11, RX 9060 XT) the SDK offers 4.1.1 (twice), 3.1.5 and
+/// 2.3.4, and the first FSR 4 one it lists is taken.
 fn is_fsr_4_1_2(name: &str) -> bool {
-    name.strip_prefix("4.1.2")
-        .is_some_and(|suffix| !suffix.starts_with(|c: char| c.is_ascii_digit()))
+    name.strip_prefix("4.")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// The SDK supplies the version id to put in the context creation chain.
@@ -344,7 +347,7 @@ fn select_version(query_fn: Call, device: &ID3D12Device) -> Result<(u64, String)
         }
     }
     Err(format!(
-        "no FSR 4.1.2 provider for this adapter (available: {})",
+        "no FSR 4 provider for this adapter (available: {})",
         available.join(", ")
     ))
 }
@@ -447,7 +450,7 @@ extern "C" fn ffxCreateContext(
         tracing::warn!(
             query_code,
             provider = name.as_deref().unwrap_or("?"),
-            "FidelityFX created a different provider than the requested 4.1.2"
+            "FidelityFX created a different provider than the requested FSR 4"
         );
         // SAFETY: the PC provider just created the context with this allocator.
         unsafe { (host.destroy)(context, memory) };
