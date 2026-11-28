@@ -654,6 +654,78 @@ pub(crate) fn save_snaps(frame: u64) {
     }
 }
 
+/// With [`bakes_on`], every second present: level 2 of each recent atlas
+/// is read back and hashed; a change is written to `bakes.txt` with the
+/// frame it was last the same and the time (to find what overwrote an atlas
+/// after its bake's copy, and when).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn watch_atlases(frame: u64) {
+    use std::hash::{Hash, Hasher};
+    use std::io::Write;
+    static LAST: std::sync::Mutex<Vec<(usize, u64, u64)>> = std::sync::Mutex::new(Vec::new());
+    if !bakes_on() || frame % 2 != 0 {
+        return;
+    }
+    let recent = RECENT_ATLASES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if recent.is_empty() {
+        return;
+    }
+    let Some(host) = crate::host::host() else { return };
+    let Some(folder) = folder() else { return };
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    for (resource, copy) in &recent {
+        let texture = &copy.texture;
+        let Ok(list) = host.new_list() else { return };
+        let state = D3D12_RESOURCE_STATES(crate::host::legal_state(texture, copy.state.load(std::sync::atomic::Ordering::Relaxed)) as i32);
+        let source = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        // SAFETY: an open list of ours and a live texture, moved to a copy
+        // source and back.
+        let read = unsafe {
+            if state != source {
+                list.list.ResourceBarrier(&[crate::host::transition(texture, state, source)]);
+            }
+            let read = read_back_of(&host.device, &list.list, texture, 2);
+            if state != source {
+                list.list.ResourceBarrier(&[crate::host::transition(texture, source, state)]);
+            }
+            read
+        };
+        list.close();
+        host.execute(&[&list]);
+        let Some((buffer, footprint)) = read else { continue };
+        let f = footprint.Footprint;
+        let bytes = f.RowPitch as usize * (f.Height as usize).div_ceil(4);
+        let mut data = std::ptr::null_mut();
+        // SAFETY: the copy ran (as for the target dumps); the mapping spans
+        // the footprint's block rows.
+        let hash = unsafe {
+            if buffer.Map(0, None, Some(&mut data)).is_err() {
+                continue;
+            }
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::slice::from_raw_parts(data.cast::<u8>(), bytes).hash(&mut h);
+            buffer.Unmap(0, None);
+            h.finish()
+        };
+        match last.iter_mut().find(|e| e.0 == *resource) {
+            Some(e) if e.1 != hash => {
+                if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("bakes.txt")) {
+                    let _ = writeln!(
+                        out,
+                        "watch frame {frame} atlas {resource:#x} level 2 changed (same up to frame {}) at {:.3} s",
+                        e.2,
+                        crate::host::now_ms() as f64 / 1e3
+                    );
+                }
+                tracing::warn!(frame, resource = format!("{resource:#x}"), since = e.2, "watched decoration atlas changed");
+                *e = (*resource, hash, frame);
+            }
+            Some(e) => e.2 = frame,
+            None => last.push((*resource, hash, frame)),
+        }
+    }
+}
+
 /// The last block-compressed textures bake copies wrote ([`bake_copy`]),
 /// with the host copy they had then.
 #[cfg(feature = "diagnostics")]

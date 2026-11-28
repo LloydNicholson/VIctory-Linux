@@ -984,6 +984,10 @@ extern "system" fn present(
             crate::capture::dump_bake_targets(frame);
         }
         crate::capture::save_snaps(frame);
+        if crate::capture::bakes_on() {
+            before_sync();
+            crate::capture::watch_atlases(frame);
+        }
         if crate::capture::atlas_asked() {
             before_sync();
             crate::capture::dump_atlases(frame);
