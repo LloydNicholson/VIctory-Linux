@@ -122,6 +122,51 @@ The user allowed stopping and starting the game at will. Claude drives it itself
   shots; at the counter, hold LT and confirm "TATTOOS & PIERCINGS (Y)" before pressing Y. Wait ~15 s for the menu
   before pressing Down, or presses get lost.
 
+## The decoration pipeline and what breaks (07:00-08:10, automated runs)
+
+**Pipeline, per bake** (one frame, one list; frame listing 5198, run of 06:40):
+1. `PS_BakeDecorations` (pixel `c0a7fe77b1862e10`, mesh `d4111a6e6ea49d91`) draws into five 2048x2048 targets
+   (f27 albedo + four f28, which stay empty here).
+2. Compute `dc33a831d92addd1`, `13dfdd3b1136e407`, `88994c3496045f51`: process the albedo target and build its mips.
+3. Compute `95988cc1e16f1d89`, once per level: BC3 compression, written as **512x512 R32G32B32A32_UINT** (one texel =
+   one 4x4 block).
+4. After each level: **CopyTextureRegion uint -> a 2048x2048 BC3 (f78) atlas, 12 levels.** Every bake writes a
+   **new** atlas object; old ones are released and their addresses reused.
+5. The skin draws read the atlas. The bake targets themselves are never read by the skin.
+
+**Dumps** (`VICTORY_LOG_BAKES=1`, BC decoding added): the bake target and the compressed uint source are always
+right. In bad runs the **atlas** is zeros (pale/bare skin) or other textures' bytes (block noise).
+
+**Cause 1, confirmed:** a list recorded on another thread does an **inline first upload** of the new atlas from title
+memory, recorded before the bake's copy marked it host-written, but submitted after the copy. The diagnostic
+"an inline upload recorded before another list's copy wrote the texture runs after it" named exactly the atlas
+objects (18 times in a bad run).
+- Fix attempt (`59b1408f`): first uploads go in the prelude, where an upload of a texture that a list submitted
+  earlier copied into is left out at submission. With it the atlas is right at the copy frame (10-11 skips per run).
+  **Now off by default** (`f09a9866`, `VICTORY_FIRST_UPLOAD_PRELUDE=1` to turn on): two of five runs with it on ended
+  in a crash in the title's code (write to address 0 at `+0x2215c35` and `+0x23cf683`), which no earlier run had.
+  Not proven to be the cause.
+
+**Cause 2, open:** in two runs with the fix on, the atlas was right at the copy frame and the screen was still pale.
+Likely: the skin reads the atlas through a **placed view** at the atlas's memory. `resource::texture_at` makes a
+separate host texture for each placed view; `resource::alias_of` links one to a GPU-written texture at the same
+address only for targets/UAVs (`TARGETS_AT`), **not copy destinations**, so the placed view is filled from title
+memory. The existing "HERO LEAD" warning (`texture::placed_in_host_written`) only fires when the view is made after
+the copy (0 times in these runs). Next:
+- log the skin draw's atlas slot (placed view vs object, its host texture) in a bad run;
+- if so, link placed views to host-written copy destinations at the same address (the `Through` / alias copy
+  machinery in `texture.rs` already copies between formats of one texel width; BC3 view over a BC3 atlas is the same
+  format).
+
+**Other diagnostics added:** `<capture>\atlas` dumps recent atlases at the next present; bake log records copies
+into BC textures with their level; ops listing no longer truncated; `go` trigger re-armable.
+
+**Tools:** `tools/tattoo-route.sh` (polls the log: A on the start screen, waits out the loading fly-over at 7-12k
+draws, A when the world is up at ~5.5k; ~90 s launch to shop). The walk itself still drifts (time of day, spawn
+camera): check `r5.jpg`, then steer with `pad.sh` until LT shows "TATTOOS & PIERCINGS (Y)". `tools/tattoo-menu.sh`
+then visits Torso / Back / Right Arm Colored + Shaded and dumps the atlases. Configs: `play-tattoo-check.conf`
+(bake log + live pad + slot listing + `VICTORY_SLOT_CHECK=1`; the slot check found no stale descriptors).
+
 ## How to work with the user's setup
 
 - **Play:** the user plays from the desktop launcher (`~/.local/share/applications/victory-linux.desktop`,
