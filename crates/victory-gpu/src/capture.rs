@@ -582,18 +582,21 @@ static SNAPS: std::sync::Mutex<Vec<(u64, String, ID3D12Resource, D3D12_PLACED_SU
 /// after the copy, before anything else can write it.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn after_bake_copy(list: &crate::host::HostList, to: &ID3D12Resource, dst: usize, level: Option<u32>, src: usize, src_sub: u32) {
-    if !bakes_on() || level != Some(0) {
-        return;
-    }
     // SAFETY: a live resource.
     let d = unsafe { to.GetDesc() };
+    // After level 0's copy, and again after the last level's (level 0 read
+    // both times): whether a later level's copy writes level 0.
+    let last = level == Some(u32::from(d.MipLevels).saturating_sub(1));
+    if !bakes_on() || !(level == Some(0) || last) {
+        return;
+    }
     if bc_block_bytes(d.Format.0 as u32).is_none() || d.Width < 1024 {
         return;
     }
     let Some(host) = crate::host::host() else { return };
     let frame = crate::queue::presented() + 1;
     let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
-    if snaps.len() >= 32 {
+    if snaps.len() >= 96 {
         return;
     }
     // SAFETY: an open list; `to` is in the copy destination state (the copy
@@ -601,7 +604,12 @@ pub(crate) fn after_bake_copy(list: &crate::host::HostList, to: &ID3D12Resource,
     unsafe {
         list.list.ResourceBarrier(&[crate::host::transition(to, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
         if let Some((buffer, footprint)) = read_back_of(&host.device, &list.list, to, 0) {
-            snaps.push((frame, format!("snap-{frame}-atlas-{dst:#x}"), buffer, footprint, false));
+            let when = if last { "-after-last-level" } else { "" };
+            snaps.push((frame, format!("snap-{frame}-atlas-{dst:#x}{when}"), buffer, footprint, false));
+        }
+        if last {
+            list.list.ResourceBarrier(&[crate::host::transition(to, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            return;
         }
         list.list.ResourceBarrier(&[crate::host::transition(to, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
         // The source is in the copy source state (the copy read it).
