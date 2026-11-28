@@ -48,6 +48,12 @@ SHOT_EVERY_MIN=3
 # their protection with victory_pages.so's own mprotect instead of Wine's VirtualProtect, which takes Wine's lock of
 # all memory (that the title's write faults take too): ~1,250 changes a frame, 63 -> ~29 ms of thread time, frames
 # 2-3% faster (boat checkpoint, alternated runs), pictures the same. Needs victory_pages.so built from this tree.
+# FSR 4 (not set here: it needs AMD's DLLs): VICTORY_FSR_4K=quality (or balanced, performance) and
+# VICTORY_FIDELITYFX_DIR=<Windows path, e.g. Z:\home\you\fidelityfx> naming a folder with AMD's signed
+# amd_fidelityfx_upscaler_dx12.dll (FidelityFX SDK 2.x) serve the title's upscaling with AMD's PC FSR 4 on the card
+# (Series X profile, 4K output; quality renders 2560x1440). Under Proton-CachyOS 11 on an RX 9060 XT the SDK offers
+# FSR 4.1.1 and it runs; it looks far cleaner than the title's own upscaler or the Series S profile, at about the
+# same frame rate. Without the DLL or an FSR 4 provider the run stops at start and says why.
 # VICTORY_RAY_OFF=all (not set here): the title still sends its ray-tracing passes while the structure builder is off,
 # so they trace empty structures; leaving them out is ~20% faster (boat checkpoint 104 -> 84 ms) and takes the white
 # blotches of reflections off some floors, at the cost of the passes' own look. The title's rtDynamicShadows=false
