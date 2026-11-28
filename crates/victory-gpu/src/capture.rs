@@ -523,10 +523,12 @@ pub(crate) fn bake_copy(list: usize, dst: usize, level: Option<u32>, src: usize,
         );
     }
     let mut waiting = BAKE_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
-    if !waiting.iter().any(|&(r, _)| r == dst)
-        && let Some(copy) = crate::resource::host_copy(dst as crate::object::This)
-    {
-        waiting.push((dst, copy));
+    for r in [dst, src] {
+        if !waiting.iter().any(|&(w, _)| w == r)
+            && let Some(copy) = crate::resource::host_copy(r as crate::object::This)
+        {
+            waiting.push((r, copy));
+        }
     }
 }
 
@@ -656,6 +658,18 @@ fn dump_one_as(
         // Block-compressed (BC1 to BC3): a row of the footprint is a row of
         // 4x4 blocks; its colour blocks are decoded (the title's decoration
         // atlas is BC3).
+        // R32G32B32A32 (1 to 4): BC3 blocks a compute shader wrote as
+        // texels (the decoration bake's compression, copied into the atlas
+        // after), shown as the blocks they are.
+        if matches!(f.Format.0, 1..=4) && prefix == "bake" {
+            let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * f.Height as usize);
+            let (w, h) = (f.Width as usize * 4, f.Height as usize * 4);
+            let rgba = bc_to_rgba(16, w, h, pitch, rows);
+            let name = format!("{prefix}-{frame}-{i:02}-{resource:?}-{}x{}-f{}-as-bc", d.Width, d.Height, d.Format.0);
+            save_as(&name, w as u32, h as u32, w * 4, false, &rgba);
+            buffer.Unmap(0, None);
+            return;
+        }
         if let Some(block) = bc_block_bytes(f.Format.0 as u32) {
             let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * (f.Height as usize).div_ceil(4));
             let rgba = bc_to_rgba(block, f.Width as usize, f.Height as usize, pitch, rows);

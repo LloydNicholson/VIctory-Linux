@@ -827,7 +827,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         // submission's prelude, before its lists run, not by the next list
         // that samples the texture (a frame late: animated boot images
         // jumped back and forth; fork issue #39, after fork PR #80).
-        list.defer_texture_upload(copy.clone(), staging);
+        list.defer_texture_upload(copy.clone(), staging, resource as usize);
         return;
     }
     #[cfg(feature = "diagnostics")]

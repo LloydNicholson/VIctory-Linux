@@ -2569,9 +2569,12 @@ struct Deferred {
     texture_aliases: std::collections::HashMap<usize, usize>,
     /// Title-written textures whose staging buffer is copied into the host
     /// texture in this list's prelude if refreshed or not uploaded yet.
+    /// (With the title texture, to look again at submission whether a host
+    /// copy wrote it since.)
     texture_uploads: Vec<(
         std::sync::Arc<crate::resource::HostTexture>,
         std::sync::Arc<crate::texture::Staging>,
+        usize,
     )>,
     /// Bottom-of-pipe writes, done once the list has run: address, what,
     /// bytes.
@@ -7068,7 +7071,26 @@ impl HostList {
             deferred
                 .texture_uploads
                 .iter()
-                .filter_map(|(copy, staging)| {
+                .filter_map(|(copy, staging, resource)| {
+                    // A host copy wrote the texture after this list recorded
+                    // the upload (another thread's list, submitted first):
+                    // title memory, which that copy never reached, would
+                    // go over what it wrote. The decoration atlas the
+                    // title copies its bakes into came out as block noise
+                    // or bare skin in the tattoo shop, now and then.
+                    // `VICTORY_PRELUDE_HOST_WRITTEN=1`: uploaded, as before.
+                    if crate::texture::host_wrote(*resource) && !prelude_host_written() {
+                        staging.take_upload();
+                        let n = PRELUDE_SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n <= 8 || n.is_power_of_two() {
+                            tracing::info!(
+                                n,
+                                resource = format!("{resource:#x}"),
+                                "an upload recorded before a host copy wrote the texture is left out at submission"
+                            );
+                        }
+                        return None;
+                    }
                     if staging.take_upload() {
                         #[cfg(feature = "diagnostics")]
                         crate::copystat::add(crate::copystat::C::TexUploads, 1);
@@ -7761,8 +7783,9 @@ impl HostList {
         &self,
         copy: std::sync::Arc<crate::resource::HostTexture>,
         staging: std::sync::Arc<crate::texture::Staging>,
+        resource: usize,
     ) {
-        self.deferred().texture_uploads.push((copy, staging));
+        self.deferred().texture_uploads.push((copy, staging, resource));
     }
 
     /// Runs the list's submission-time steps; refreshes go into `batch`
@@ -11623,3 +11646,13 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
     }
 }
 
+
+/// Uploads left out at submission because a host copy wrote the texture
+/// since they were recorded (`HostList::prelude`).
+pub(crate) static PRELUDE_SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `VICTORY_PRELUDE_HOST_WRITTEN=1`: such uploads are made anyway, as before.
+fn prelude_host_written() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_HOST_WRITTEN").is_some_and(|v| v == "1"))
+}
