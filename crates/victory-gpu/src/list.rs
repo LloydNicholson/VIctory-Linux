@@ -1120,9 +1120,13 @@ extern "system" fn copy_texture_region(
                     ensure_state(list, dst.resource, COPY_DEST);
                     let _ = list.first_use(dst.resource as usize);
                     crate::texture::zeros(list, host, to);
+                    #[cfg(feature = "diagnostics")]
+                    crate::capture::note_atlas_write(dst.resource as usize, "zeros before a copy", std::ptr::from_ref(list) as usize);
                 }
             } else {
                 crate::texture::upload(list, dst.resource, to);
+                #[cfg(feature = "diagnostics")]
+                crate::capture::note_atlas_write(dst.resource as usize, "upload before a copy", std::ptr::from_ref(list) as usize);
             }
             // (Done before the title's copy writes over it.)
             if list.used(dst.resource as usize) {

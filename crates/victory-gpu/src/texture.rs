@@ -885,6 +885,8 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     if let Some((levels, bytes)) = prefill
         && prefill_levels(list, &copy, levels, &bytes)
     {
+        #[cfg(feature = "diagnostics")]
+        crate::capture::note_atlas_write(resource as usize, "prefill", std::ptr::from_ref(list) as usize);
         let texture = resource as usize;
         list.defer_host(move || crate::texlate::whole(texture));
     }
@@ -940,6 +942,8 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         // SAFETY: an open list; both locations name live resources.
         unsafe { list.list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
+    #[cfg(feature = "diagnostics")]
+    crate::capture::note_atlas_write(resource as usize, "inline upload", std::ptr::from_ref(list) as usize);
     // When the list is submitted, its copy takes what the staging buffer
     // holds by then: noted before the check below, which sets `dirty`
     // again if it detiles (then this submission's prelude, or the next

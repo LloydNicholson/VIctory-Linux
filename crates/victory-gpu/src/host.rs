@@ -7123,7 +7123,7 @@ impl HostList {
                     if staging.take_upload() {
                         #[cfg(feature = "diagnostics")]
                         crate::copystat::add(crate::copystat::C::TexUploads, 1);
-                        Some((copy.clone(), staging.clone(), first))
+                        Some((copy.clone(), staging.clone(), first, *resource))
                     } else {
                         #[cfg(feature = "diagnostics")]
                         crate::copystat::add(crate::copystat::C::TexSkipped, 1);
@@ -7191,7 +7191,7 @@ impl HostList {
             uploads
                 .iter()
                 .filter(|u| u.2)
-                .map(|(copy, _, _)| D3D12_RESOURCE_BARRIER {
+                .map(|(copy, _, _, _)| D3D12_RESOURCE_BARRIER {
                     Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
                     Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
                     Anonymous: D3D12_RESOURCE_BARRIER_0 {
@@ -7206,7 +7206,7 @@ impl HostList {
         } else {
             Vec::new()
         };
-        for (copy, _, _) in &uploads {
+        for (copy, _, _, _) in &uploads {
             let key = std::sync::Arc::as_ptr(copy) as usize;
             if copying.contains_key(&key) {
                 continue;
@@ -7258,7 +7258,9 @@ impl HostList {
                 for (depth, twin, colour) in &syncs {
                     record_twin_copy(list, &depth.texture, twin, *colour);
                 }
-                for (copy, staging, _) in &uploads {
+                for (copy, staging, _, _resource) in &uploads {
+                    #[cfg(feature = "diagnostics")]
+                    crate::capture::note_atlas_write(*_resource, "prelude upload", std::ptr::from_ref(self) as usize);
                     staging.record_copy(list, &copy.texture);
                 }
                 if !barriers.is_empty() {

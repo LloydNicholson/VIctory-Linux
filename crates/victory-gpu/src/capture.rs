@@ -544,6 +544,30 @@ pub(crate) fn bake_copy(list: usize, dst: usize, level: Option<u32>, src: usize,
     }
 }
 
+/// With [`bakes_on`]: a write into one of the recent atlases other than the
+/// bake's copies (`how`), recorded or submitted now, goes to `bakes.txt`
+/// (what overwrites an atlas after its copy).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn note_atlas_write(resource: usize, how: &str, list: usize) {
+    use std::io::Write;
+    if !bakes_on() {
+        return;
+    }
+    if !RECENT_ATLASES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(r, _)| *r == resource) {
+        return;
+    }
+    let Some(folder) = folder() else { return };
+    let frame = crate::queue::presented() + 1;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("bakes.txt")) {
+        let _ = writeln!(
+            f,
+            "write frame {frame} into atlas {resource:#x} by {how} list {list:#x} host_written {}",
+            crate::texture::host_wrote(resource)
+        );
+    }
+    tracing::warn!(frame, resource = format!("{resource:#x}"), how, "a write into a decoration atlas after its bake's copy");
+}
+
 /// Snapshots taken in a bake's own list right after its copy into level 0
 /// of an atlas ([`after_bake_copy`]): frame, name, read-back buffer,
 /// footprint, whether its texels are BC3 blocks written as R32G32B32A32.
