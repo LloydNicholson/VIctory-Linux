@@ -463,6 +463,15 @@ pub(crate) fn note_target(resource: crate::object::This) {
 /// `bake-<frame>-<i>-<resource>-<w>x<h>-f<format>.png`. A bake runs once per
 /// selection change (shop tattoos, faces), which a clip-key trigger timed
 /// by hand kept missing.
+/// `VICTORY_LOG_BAKES=2`: light (diagnostics): bake draws get a short line
+/// and their snapshots, without the ops text, slot states or memory reads,
+/// which slowed recording enough that the bare tattoos stopped happening.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn bakes_light() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_LOG_BAKES").is_ok_and(|v| v.trim() == "2"))
+}
+
 #[cfg(feature = "diagnostics")]
 pub(crate) fn bakes_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -493,6 +502,9 @@ pub(crate) fn bake_draw(list: usize, text: String, targets: &[usize]) {
         lists.retain(|&(l, f)| l != list && f + 2 >= frame);
         lists.push((list, frame));
     }
+    if bakes_light() {
+        return;
+    }
     let mut waiting = BAKE_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
     for &t in targets {
         if t != 0
@@ -514,7 +526,7 @@ static BAKE_LISTS: std::sync::Mutex<Vec<(usize, u64)>> = std::sync::Mutex::new(V
 #[cfg(feature = "diagnostics")]
 pub(crate) fn bake_dispatch(list: usize, text: impl FnOnce() -> String) {
     use std::io::Write;
-    if !bakes_on() {
+    if !bakes_on() || bakes_light() {
         return;
     }
     let frame = crate::queue::presented() + 1;
@@ -625,7 +637,7 @@ pub(crate) fn after_bake_copy(list: &crate::host::HostList, to: &ID3D12Resource,
     let Some(host) = crate::host::host() else { return };
     let frame = crate::queue::presented() + 1;
     let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
-    if snaps.len() >= 96 {
+    if snaps.len() >= 300 {
         return;
     }
     // SAFETY: an open list; `to` is in the copy destination state (the copy
@@ -648,6 +660,170 @@ pub(crate) fn after_bake_copy(list: &crate::host::HostList, to: &ID3D12Resource,
                 snaps.push((frame, format!("snap-{frame}-source-{src:#x}-sub{src_sub}"), buffer, footprint, matches!(sd.Format.0, 1..=4)));
             }
         }
+    }
+}
+
+/// With [`bakes_on`], before a bake draw: level 0 of the host copy of title
+/// texture `resource` (an art slot of the bake, picked by index) is read back
+/// in the list, at that point (`snap-<frame>-art-<slot>-<resource>`): whether
+/// the art is there when the card runs the bake. Once per frame and slot.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn before_bake_draw(list: &crate::host::HostList, slot: u32, resource: crate::object::This) {
+    use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES as State;
+    if !bakes_on() || resource.is_null() {
+        return;
+    }
+    static SEEN: std::sync::Mutex<Vec<(u64, u32)>> = std::sync::Mutex::new(Vec::new());
+    let frame = crate::queue::presented() + 1;
+    {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        seen.retain(|&(f, _)| f + 4 > frame);
+        if seen.contains(&(frame, slot)) {
+            return;
+        }
+        seen.push((frame, slot));
+    }
+    let Some(host) = crate::host::host() else { return };
+    let Some(copy) = crate::resource::host_copy(resource) else { return };
+    // SAFETY: a live resource.
+    let d = unsafe { copy.texture.GetDesc() };
+    if d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.SampleDesc.Count > 1 {
+        return;
+    }
+    let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
+    if snaps.len() >= 400 {
+        return;
+    }
+    let Some((texture, before)) = list.transition(resource, 0x800) else {
+        // Already a copy source in this list.
+        // SAFETY: an open list.
+        if let Some((buffer, footprint)) = read_back_of(&host.device, &list.list, &copy.texture, 0) {
+            snaps.push((frame, format!("snap-{frame}-art-{slot}-{:#x}", resource as usize), buffer, footprint, false));
+        }
+        return;
+    };
+    let from = crate::host::legal_state(texture, before);
+    // SAFETY: an open list and a live texture, moved to a copy source and back.
+    unsafe {
+        list.list.barriers(&[crate::host::transition(texture, State(from as i32), State(0x800))]);
+        if let Some((buffer, footprint)) = read_back_of(&host.device, &list.list, texture, 0) {
+            snaps.push((frame, format!("snap-{frame}-art-{slot}-{:#x}", resource as usize), buffer, footprint, false));
+        }
+    }
+    drop(snaps);
+    if let Some((texture, now)) = list.transition(resource, before) {
+        let to = crate::host::legal_state(texture, before);
+        // SAFETY: as above.
+        unsafe { list.list.barriers(&[crate::host::transition(texture, State(now as i32), State(to as i32))]) };
+    }
+}
+
+/// Buffer snapshots of bake draws ([`bake_buffer_snap`]): frame, label,
+/// title address and length, read-back buffer, hash of title memory when the
+/// draw was recorded, and at the list's submission (0 until then).
+#[cfg(feature = "diagnostics")]
+#[allow(clippy::type_complexity)]
+static BUF_SNAPS: std::sync::Mutex<Vec<(u64, String, u64, u64, ID3D12Resource, u64, std::sync::Arc<std::sync::atomic::AtomicU64>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(feature = "diagnostics")]
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish() | 1
+}
+
+/// With [`bakes_on`], at a bake draw: `len` bytes of title memory at
+/// `address` that the draw reads as a buffer. Hashed now, hashed again at
+/// the list's submission, and what the card's copy holds at this point of
+/// the list is read back; 60 frames later the three hashes go to
+/// `bakes.txt` (`buffer` lines): a bake that drew nothing with its art right
+/// on the card may have read stale geometry.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn bake_buffer_snap(list: &crate::host::HostList, label: String, address: u64, len: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    if !bakes_on() || address == 0 || len == 0 {
+        return;
+    }
+    let len = len.min(1 << 20);
+    let Some(host) = crate::host::host() else { return };
+    let Some(shadow) = crate::shadow::find(address, len) else { return };
+    let len = len.min(shadow.left(address));
+    let Some(offset) = shadow.offset_in(address) else { return };
+    let mut snaps = BUF_SNAPS.lock().unwrap_or_else(|e| e.into_inner());
+    if snaps.len() >= 400 {
+        return;
+    }
+    let mut bytes = vec![0u8; len as usize];
+    let got = crate::host::read_there(address as *const u8, &mut bytes);
+    let recorded = if got == bytes.len() { hash_bytes(&bytes) } else { 0 };
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: len,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    let mut buffer: Option<ID3D12Resource> = None;
+    // SAFETY: plain creation; an open list; live buffers (a buffer may be
+    // copied from in any state it is promoted from).
+    unsafe {
+        if host
+            .device
+            .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer)
+            .is_err()
+        {
+            return;
+        }
+        let Some(buffer) = buffer else { return };
+        list.list.CopyBufferRegion(&buffer, 0, &shadow.buffer, offset, len);
+        let submitted = std::sync::Arc::new(AtomicU64::new(0));
+        let at_submit = submitted.clone();
+        list.defer_host(move || {
+            let mut bytes = vec![0u8; len as usize];
+            if crate::host::read_there(address as *const u8, &mut bytes) == bytes.len() {
+                at_submit.store(hash_bytes(&bytes), Relaxed);
+            }
+        });
+        snaps.push((crate::queue::presented() + 1, label, address, len, buffer, recorded, submitted));
+    }
+}
+
+/// At a present: buffer snapshots of [`bake_buffer_snap`] 60 frames old.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn save_buffer_snaps(frame: u64) {
+    use std::io::Write;
+    let due: Vec<_> = {
+        let mut snaps = BUF_SNAPS.lock().unwrap_or_else(|e| e.into_inner());
+        if snaps.is_empty() {
+            return;
+        }
+        let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *snaps).into_iter().partition(|s| s.0 + 60 <= frame);
+        *snaps = keep;
+        due
+    };
+    let Some(folder) = folder() else { return };
+    let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("bakes.txt")) else { return };
+    for (at, label, address, len, buffer, recorded, submitted) in due {
+        let mut data = std::ptr::null_mut();
+        // SAFETY: the list ran (60 presents later); `len` bytes.
+        let card = unsafe {
+            if buffer.Map(0, None, Some(&mut data)).is_err() {
+                continue;
+            }
+            hash_bytes(std::slice::from_raw_parts(data.cast::<u8>(), len as usize))
+        };
+        let submitted = submitted.load(std::sync::atomic::Ordering::Relaxed);
+        let _ = writeln!(
+            f,
+            "buffer frame {at} {label} at {address:#x}+{len:#x} recorded {recorded:x} submitted {submitted:x} card {card:x} {}",
+            if card == submitted { "card=submitted" } else if card == recorded { "card=recorded" } else { "CARD DIFFERS" }
+        );
     }
 }
 
@@ -678,6 +854,16 @@ pub(crate) fn save_snaps(frame: u64) {
                 let (w, h) = (f.Width as usize * 4, f.Height as usize * 4);
                 save_as(&name, w as u32, h as u32, w * 4, false, &bc_to_rgba(16, w, h, pitch, rows));
                 save_as(&format!("{name}-alpha"), w as u32, h as u32, w * 4, false, &bc3_alpha_to_rgba(w, h, pitch, rows));
+            } else if bc_block_bytes(f.Format.0 as u32).is_none() && f.Format.0 >= 94 {
+                // BC6/BC7 (no decoder here): how much of it is not zero.
+                let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * (f.Height as usize).div_ceil(4));
+                let nonzero = rows.iter().filter(|&&b| b != 0).count();
+                if let Some(folder) = folder()
+                    && let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("bakes.txt"))
+                {
+                    use std::io::Write;
+                    let _ = writeln!(file, "snapshot {name} f{} {}x{} nonzero {:.3}", f.Format.0, f.Width, f.Height, nonzero as f64 / rows.len().max(1) as f64);
+                }
             } else if let Some(block) = bc_block_bytes(f.Format.0 as u32) {
                 let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * (f.Height as usize).div_ceil(4));
                 let (w, h) = (f.Width as usize, f.Height as usize);
@@ -697,6 +883,9 @@ pub(crate) fn save_snaps(frame: u64) {
 /// after its bake's copy, and when).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn watch_atlases(frame: u64) {
+    if bakes_light() {
+        return;
+    }
     use std::hash::{Hash, Hasher};
     use std::io::Write;
     static LAST: std::sync::Mutex<Vec<(usize, u64, u64)>> = std::sync::Mutex::new(Vec::new());

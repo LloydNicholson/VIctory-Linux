@@ -631,6 +631,13 @@ pub(crate) fn placed_in_host_written(address: u64, desc: &[u32; 14]) {
     }
 }
 
+/// See [`Staging::refresh_timed`]: a staging buffer of a bake's art is read
+/// again whole at submission.
+fn bake_submit_read() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_SUBMIT_READ").is_some_and(|v| v == "1"))
+}
+
 /// Whether the host GPU wrote `resource` by a copy or resolve
 /// ([`host_written`]): its host copy cannot be made again from title
 /// memory.
@@ -1345,7 +1352,12 @@ impl Staging {
         let mut last = waited(0, || self.last.lock().unwrap_or_else(|e| e.into_inner()));
         let last = &mut *last;
         let alone = self.once.load(std::sync::atomic::Ordering::Relaxed);
-        if alone && last.hash.is_some() {
+        // One a bake reads is read again whole at submission
+        // (`VICTORY_BAKE_SUBMIT_READ=1`; off: no effect seen): the title writes the shop's
+        // tattoo art through another mapping of its pages, which nothing
+        // tells of, and may finish after the bake's list was recorded; read
+        // then, the bake baked nothing where parts were missing.
+        if alone && last.hash.is_some() && !(bake_submit_read() && self.bake.load(std::sync::atomic::Ordering::Relaxed)) {
             return 0;
         }
         if !alone && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, false)) {

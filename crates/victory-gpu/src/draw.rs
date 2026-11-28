@@ -185,7 +185,8 @@ fn early_budgets() -> (u64, u64) {
 
 /// Whether the pass ahead of a bake takes a slot of the bake's own as up to
 /// date when its memory looks as it did when an upload of it was recorded
-/// (`VICTORY_BAKE_RECHECK=1`: it does, as before). Lists are recorded on
+/// (it does; `VICTORY_BAKE_RECHECK=0`: it does not: an A/B of 2+2 runs found
+/// no difference, the bare tattoos stayed). Lists are recorded on
 /// several threads: the upload may be in a list that is submitted after the
 /// bake's, and the bake then samples an empty texture and bakes nothing (the
 /// first tattoo picked after the shop menu opened came out bare now and
@@ -195,7 +196,7 @@ fn early_budgets() -> (u64, u64) {
 /// (`crate::texture::unchanged`), uploaded again in the bake's list if not.
 fn bake_trusts_recheck() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_RECHECK").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_RECHECK").is_none_or(|v| v != "0"))
 }
 
 /// Whether a draw of the title's bake finds the textures it picks by index
@@ -251,6 +252,25 @@ thread_local! {
 /// queued by the bake itself (not made, not queued).
 pub(crate) static BAKE_FIRST_SERVED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static BAKE_SLOTS_QUEUED: AtomicU64 = AtomicU64::new(0);
+/// Art textures of bake draws read again from title memory, whole, and
+/// uploaded in the bake's list ([`bake_reupload`]).
+pub(crate) static BAKE_REUPLOADED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether, before a bake draw, the textures it picks its art from are read
+/// again from title memory whole and uploaded in the bake's own list
+/// (`VICTORY_BAKE_REUPLOAD=1`; off: the art was right on the card in bakes
+/// that drew nothing, see [`root_window`] for what was wrong). The title writes the shop's tattoo art
+/// through another mapping of its pages, which nothing tells of: the pass
+/// uploaded it while it was still being written, and its looks after the
+/// upload (44 KiB of 1.4 MB, a few times) found nothing changed, so the bake
+/// read art with parts missing and baked nothing there (a tattoo bare in one
+/// visit of two or three; "a texture picked by index changed after its upload
+/// with nothing to tell of it" for the very slot). A bake reads two or three
+/// such textures, once per pick in the shop.
+fn bake_reupload() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_REUPLOAD").is_some_and(|v| v == "1"))
+}
 
 /// Whether a bake draw's own slots are served first
 /// (`VICTORY_BAKE_SLOTS_FIRST=0`: not).
@@ -855,6 +875,52 @@ type TargetKey = (usize, (usize, [u32; 7]));
 /// streams of a cutscene frame reach further, and what lay past the first
 /// megabyte was never brought up to date - meshes without bodies, exploded
 /// triangles. `VICTORY_ROOT_VIEW_MB` sets a limit again.)
+/// How far past its address a root view's host copy reaches at least
+/// (`VICTORY_ROOT_REACH_KB`, default 4096; 0: as far as the copy found for
+/// the address alone, as before).
+fn root_reach() -> u64 {
+    static REACH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *REACH.get_or_init(|| {
+        std::env::var("VICTORY_ROOT_REACH_KB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(4096) << 10
+    })
+}
+
+/// Root views made to reach further ([`root_window`]) since the start.
+pub(crate) static ROOT_REACHED: AtomicU64 = AtomicU64::new(0);
+
+/// The host copy a root view at `address` reads: one that reaches at least
+/// [`root_reach`] past it where the copy found for the address alone ends
+/// sooner. A root view has no size; outside the title's buffer objects the
+/// copy found for one byte is the address's 4 MiB window, which ends at the
+/// next 4 MiB line, and the view was bound to what was left of it, reads past
+/// that returning zeros. The shop's decoration bake reads its geometry
+/// through one: with its buffer 0x40000-0x60000 bytes before a line, the bake
+/// drew nothing and the tattoo came out bare (with 0x150000 and more left, it
+/// was right, in every bake of six runs).
+fn root_window(address: u64) -> Option<std::sync::Arc<crate::shadow::Shadow>> {
+    let shadow = crate::shadow::find(address, 1)?;
+    let reach = root_reach();
+    if reach == 0 || shadow.left(address) >= reach {
+        return Some(shadow);
+    }
+    match crate::shadow::find(address, reach) {
+        Some(longer) if longer.left(address) > shadow.left(address) => {
+            let n = ROOT_REACHED.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == 1 || n.is_power_of_two() && n >= 1024 {
+                tracing::info!(
+                    so_far = n,
+                    address = format_args!("{address:#x}"),
+                    left = shadow.left(address),
+                    now = longer.left(address),
+                    "a root view's host copy ended soon after its address: one that reaches further is bound (VICTORY_ROOT_REACH_KB)"
+                );
+            }
+            Some(longer)
+        }
+        _ => Some(shadow),
+    }
+}
+
 fn root_view(list: &HostList, address: u64, srv: bool) -> Option<u64> {
     static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let limit = *LIMIT.get_or_init(|| {
@@ -863,7 +929,7 @@ fn root_view(list: &HostList, address: u64, srv: bool) -> Option<u64> {
             .and_then(|v| v.parse::<u64>().ok())
             .map_or(u64::MAX, |mb| mb << 20)
     });
-    let shadow = crate::shadow::find(address, 1)?;
+    let shadow = if srv { root_window(address)? } else { crate::shadow::find(address, 1)? };
     let len = shadow
         .left(address)
         .min(if srv { limit } else { 1 << 16 });
@@ -2146,7 +2212,7 @@ impl State {
         let (index, shadow) = match self.root_srv_slots.get(&key) {
             Some((index, shadow)) => (*index, address.zip(shadow.clone())),
             None => {
-                let shadow = address.and_then(|a| crate::shadow::find(a, 1).map(|s| (a, s)));
+                let shadow = address.and_then(|a| root_window(a).map(|s| (a, s)));
                 let Some(index) = host.dynamic(1) else {
                     return false;
                 };
@@ -2331,6 +2397,29 @@ impl State {
                 BAKE_SLOTS_QUEUED.fetch_add(1, Ordering::Relaxed);
             }
         }
+        // The art read again whole and uploaded in this list ([`bake_reupload`]),
+        // before the pass (whose upload this list's first use would be).
+        if bake && bake_reupload() {
+            crate::texture::BAKING.set(bake_exact());
+            for &i in &first_slots {
+                let Some(handle) = heap.handle(i) else { continue };
+                let Some(view) = host.mirror(i, handle, true) else { continue };
+                let placed = crate::descriptor::host::placed_texture(&view);
+                let resource = match placed.as_ref().unwrap_or(&view) {
+                    &View::Shader(resource, _) => resource as This,
+                    _ => continue,
+                };
+                if !crate::resource::host_resource(resource).is_some_and(crate::texture::title_written) {
+                    continue;
+                }
+                crate::texture::unstage(resource);
+                crate::texture::PICKING.set(Some(u64::MAX));
+                readable(list, ResourceType::Srv, &view);
+                crate::texture::PICKING.set(None);
+                BAKE_REUPLOADED.fetch_add(1, Ordering::Relaxed);
+            }
+            crate::texture::BAKING.set(false);
+        }
         let waiting = !first_slots.is_empty() && first_slots.iter().any(|&i| host.texture_slot_queued(i));
         if bake && !first && bake_exact() && !waiting {
             let (writes, noted) = host.texture_news();
@@ -2351,6 +2440,7 @@ impl State {
                 refreshes_waited_for_bakes = crate::texture::BAKE_WAITED.load(Ordering::Relaxed),
                 bake_slots_put_first = BAKE_FIRST_SERVED.load(Ordering::Relaxed),
                 bake_slots_queued = BAKE_SLOTS_QUEUED.load(Ordering::Relaxed),
+                bake_art_uploaded_again = BAKE_REUPLOADED.load(Ordering::Relaxed),
                 "a draw of the title's decoration bake: textures picked by index are uploaded first (VICTORY_BAKE_TEXTURES_MS=0: not)"
             );
         }
@@ -3285,8 +3375,97 @@ impl State {
         if !p.stages.iter().any(|s| BAKE_PIXEL_SHADERS.contains(&s.shader.hash.as_str())) {
             return;
         }
-        let mut text = self.op_text(kind(), false);
-        text.push_str(&self.slots_state_text(false));
+        let light = crate::capture::bakes_light();
+        let mut text = if light { format!("{} {}", kind(), p.name) } else { self.op_text(kind(), false) };
+        if !light {
+            text.push_str(&self.slots_state_text(false));
+        }
+        // The buffers it reads (table views, constants, root views), as title
+        // memory and the card have them ([`crate::capture::bake_buffer_snap`]).
+        {
+            let n = list as *const _ as usize;
+            for stage in &p.stages {
+                let t = stage.translated();
+                for u in t.used.iter().filter(|u| u.root == RootType::Table && u.kind != ResourceType::Sampler) {
+                    let Some(Root::Table(table)) = self.roots_ref(false).get(usize::from(u.slot)) else { continue };
+                    let Some(view) = crate::descriptor::view(table + u64::from(u.table_offset_dwords) * 4) else { continue };
+                    let range = match &view {
+                        View::Constant(address, size) => Some((*address, u64::from(*size))),
+                        other => crate::descriptor::host::buffer_range(other),
+                    };
+                    if let Some((address, len)) = range {
+                        crate::capture::bake_buffer_snap(
+                            list,
+                            format!("list {n:#x} {} s{}+{}", stage.shader.hash, u.slot, u.table_offset_dwords),
+                            address,
+                            len,
+                        );
+                    }
+                }
+                for &(slot, _) in stage.root_cbvs.iter().chain(&stage.root_srvs) {
+                    if let Some(Root::View(address)) = self.roots_ref(false).get(usize::from(slot)) {
+                        let len = crate::shadow::find(*address, 1).map_or(0, |s| s.left(*address)).min(1 << 20);
+                        crate::capture::bake_buffer_snap(list, format!("list {n:#x} {} root{slot}", stage.shader.hash), *address, len);
+                    }
+                }
+            }
+        }
+        // The art as the card has it just before this draw.
+        if let Some(heap) = self
+            .heaps
+            .iter()
+            .filter(|&&h| h != 0)
+            .map(|&h| crate::descriptor::heap(h as This))
+            .find(|h| !h.samplers())
+        {
+            for i in self.bake_slots(heap) {
+                // What title memory holds of the art now: mapped bytes, and
+                // the share of them that is not zero.
+                if !light
+                    && let Some(View::Placed(false, rd, vd)) = heap.handle(i).and_then(crate::descriptor::view)
+                {
+                    let address = u64::from(vd[10]) | u64::from(vd[11]) << 32;
+                    let len = crate::resource::placed_bytes(&rd).unwrap_or(0).min(8 << 20) as usize;
+                    if address != 0 && len > 0 {
+                        let mapped = crate::texture::mapped_bytes(address as *const u8, len);
+                        let mut bytes = vec![0u8; len];
+                        let got = crate::host::read_there(address as *const u8, &mut bytes);
+                        let nonzero = bytes[..got].iter().filter(|&&b| b != 0).count();
+                        text.push_str(&format!(
+                            " ~mem {i} {address:#x}+{len:#x} mapped {mapped:#x} read {got:#x} nonzero {:.3}",
+                            nonzero as f64 / len as f64
+                        ));
+                    }
+                }
+                let view = heap.handle(i).and_then(crate::descriptor::view);
+                let first = match &view {
+                    Some(View::Placed(_, _, desc)) => crate::resource::first_mip(desc),
+                    _ => 0,
+                };
+                let resource = match view.as_ref().and_then(|v| crate::descriptor::host::placed_texture(v).or_else(|| Some(v.clone()))) {
+                    Some(View::Shader(object, _)) if crate::resource::title_fills(object as This) => Some(object as This),
+                    _ => None,
+                };
+                if let Some(resource) = resource {
+                    // Whether the host copy holds what title memory holds now
+                    // (whole), and what the recheck knows (its look: where,
+                    // how long, fingerprint equal now?, looks, upload frame).
+                    if light {
+                        text.push_str(&format!(" ~art {i}={:#x}", resource as usize));
+                    } else {
+                        let checked = heap.host().and_then(|h| h.texture_slot_checked(i)).map(|(at, len, print, looks, uploaded)| {
+                            (at, len, crate::texture::fingerprint(at, len) == print, looks, uploaded)
+                        });
+                        text.push_str(&format!(
+                            " ~art {i}={:#x} whole_unchanged {} recheck {checked:x?}",
+                            resource as usize,
+                            crate::texture::unchanged(resource, first)
+                        ));
+                    }
+                    crate::capture::before_bake_draw(list, i, resource);
+                }
+            }
+        }
         crate::capture::bake_draw(std::ptr::from_ref(list) as usize, text, &self.targets);
     }
 

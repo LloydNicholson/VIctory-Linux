@@ -7135,7 +7135,11 @@ impl HostList {
                         // upload notes it (`crate::texture::unchanged`): first
                         // uploads moved here left it unknown, and every look
                         // found such a texture changed.
-                        staging.note_held();
+                        // (`VICTORY_PRELUDE_HOLDS=1`; off: not tested enough,
+                        // and the bare, shiny skin came back in a run with it.)
+                        if prelude_holds() {
+                            staging.note_held();
+                        }
                         Some((copy.clone(), staging.clone(), first, *resource))
                     } else {
                         #[cfg(feature = "diagnostics")]
@@ -11744,6 +11748,11 @@ pub(crate) static PRELUDE_SKIPPED: std::sync::atomic::AtomicU64 = std::sync::ato
 /// Whether such uploads are left out (`VICTORY_PRELUDE_SKIP=0`: made, as
 /// before). Only first uploads of textures every level of which copies of
 /// lists submitted earlier wrote (the shop's decoration atlases).
+fn prelude_holds() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_HOLDS").is_some_and(|v| v == "1"))
+}
+
 fn prelude_skip() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_SKIP").is_none_or(|v| v != "0"))

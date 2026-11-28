@@ -1487,8 +1487,29 @@ pub(crate) fn slots_naming(resource: usize, start: u64, len: u64) -> Vec<String>
                 use windows::core::Interface;
                 crate::resource::host_copy(resource as This).map_or(0, |c| c.texture.as_raw() as usize)
             };
+            // What the card's heap holds at the slot (AMD's layout), against
+            // the host copy's address.
+            let card = {
+                let shown = crate::descriptor::host::shown_bytes(index, 1)
+                    .filter(|(first, bytes, _)| *first == index && bytes.len() >= 32)
+                    .map(|(_, bytes, _)| {
+                        let mut words = [0u8; 32];
+                        words.copy_from_slice(&bytes[..32]);
+                        match crate::book::decode(&words) {
+                            crate::book::Names::Texture { base, width, height, .. } => format!("texture {base:#x} {width}x{height}"),
+                            crate::book::Names::Buffer { base, .. } => format!("buffer {base:#x}"),
+                            crate::book::Names::Nothing => "nothing".to_owned(),
+                        }
+                    });
+                let expected = crate::resource::host_copy(resource as This).and_then(|c| {
+                    // SAFETY: a live resource.
+                    let d = unsafe { c.texture.GetDesc() };
+                    crate::book::texture_address(&c.texture, &d)
+                });
+                format!("card {shown:?} host copy at {expected:#x?}")
+            };
             out.push(format!(
-                "heap {at:#x} slot {index}: {what}; host slot shows it: {shows:?}; host resource {viewed:#x} {} (host copy {current:#x})",
+                "heap {at:#x} slot {index}: {what}; host slot shows it: {shows:?}; host resource {viewed:#x} {} (host copy {current:#x}); {card}",
                 if viewed == current { "= host copy" } else { "OTHER THAN THE HOST COPY" }
             ));
             if out.len() >= 64 {
