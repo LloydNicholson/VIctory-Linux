@@ -640,10 +640,14 @@ pub(crate) fn save_snaps(frame: u64) {
                 let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * f.Height as usize);
                 let (w, h) = (f.Width as usize * 4, f.Height as usize * 4);
                 save_as(&name, w as u32, h as u32, w * 4, false, &bc_to_rgba(16, w, h, pitch, rows));
+                save_as(&format!("{name}-alpha"), w as u32, h as u32, w * 4, false, &bc3_alpha_to_rgba(w, h, pitch, rows));
             } else if let Some(block) = bc_block_bytes(f.Format.0 as u32) {
                 let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * (f.Height as usize).div_ceil(4));
                 let (w, h) = (f.Width as usize, f.Height as usize);
                 save_as(&name, w as u32, h as u32, w * 4, false, &bc_to_rgba(block, w, h, pitch, rows));
+                if block == 16 {
+                    save_as(&format!("{name}-alpha"), w as u32, h as u32, w * 4, false, &bc3_alpha_to_rgba(w, h, pitch, rows));
+                }
             }
             buffer.Unmap(0, None);
         }
@@ -874,6 +878,10 @@ fn dump_one_as(
             let rgba = bc_to_rgba(block, f.Width as usize, f.Height as usize, pitch, rows);
             let name = format!("{prefix}-{frame}-{i:02}-{resource:?}-{}x{}-f{}", d.Width, d.Height, d.Format.0);
             save_as(&name, f.Width, f.Height, f.Width as usize * 4, false, &rgba);
+            if block == 16 {
+                let alpha = bc3_alpha_to_rgba(f.Width as usize, f.Height as usize, pitch, rows);
+                save_as(&format!("{name}-alpha"), f.Width, f.Height, f.Width as usize * 4, false, &alpha);
+            }
             buffer.Unmap(0, None);
             return;
         }
@@ -918,6 +926,34 @@ fn bc_block_bytes(format: u32) -> Option<usize> {
         73..=78 => Some(16),
         _ => None,
     }
+}
+
+/// The alpha of BC3 blocks (16 bytes, alpha first: two endpoints and 3-bit
+/// indices) as grey RGBA, to see where a decoration is drawn at all.
+fn bc3_alpha_to_rgba(w: usize, h: usize, pitch: usize, rows: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    for by in 0..h.div_ceil(4) {
+        for bx in 0..w.div_ceil(4) {
+            let at = by * pitch + bx * 16;
+            let Some(b) = rows.get(at..at + 8) else { continue };
+            let (a0, a1) = (u32::from(b[0]), u32::from(b[1]));
+            let palette: [u32; 8] = if a0 > a1 {
+                [a0, a1, (6 * a0 + a1) / 7, (5 * a0 + 2 * a1) / 7, (4 * a0 + 3 * a1) / 7, (3 * a0 + 4 * a1) / 7, (2 * a0 + 5 * a1) / 7, (a0 + 6 * a1) / 7]
+            } else {
+                [a0, a1, (4 * a0 + a1) / 5, (3 * a0 + 2 * a1) / 5, (2 * a0 + 3 * a1) / 5, (a0 + 4 * a1) / 5, 0, 255]
+            };
+            let bits = u64::from_le_bytes([b[2], b[3], b[4], b[5], b[6], b[7], 0, 0]);
+            for i in 0..16 {
+                let (x, y) = (bx * 4 + i % 4, by * 4 + i / 4);
+                if x >= w || y >= h {
+                    continue;
+                }
+                let a = palette[((bits >> (3 * i)) & 7) as usize] as u8;
+                out[(y * w + x) * 4..][..4].copy_from_slice(&[a, a, a, 255]);
+            }
+        }
+    }
+    out
 }
 
 /// The colour of BC1-BC3 blocks as RGBA (alpha left opaque): the colour
