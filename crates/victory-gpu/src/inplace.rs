@@ -577,6 +577,19 @@ pub(crate) fn shows_any(start: usize, end: usize) -> bool {
     v.views.range(..end).next_back().is_some_and(|(&base, view)| base + view.0 > start)
 }
 
+/// Whether views the runtime told of cover all of `[start, end)`.
+pub(crate) fn shows_all(start: usize, end: usize) -> bool {
+    let v = views();
+    let mut at = start;
+    while at < end {
+        match v.views.range(..=at).next_back() {
+            Some((&base, view)) if base + view.0 > at => at = base + view.0,
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Another address of the title memory `[at, at + len)`, if it is a view of
 /// the title's pages, all of it one run of a section: in a view of ours of
 /// the whole section, which is never guarded (`crate::watch`) nor changed.

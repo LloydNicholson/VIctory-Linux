@@ -1782,6 +1782,14 @@ mod direct {
     }
 
     #[repr(C)]
+    struct Protect {
+        at: usize,
+        bytes: usize,
+        writable: usize,
+        result: isize,
+    }
+
+    #[repr(C)]
     struct UnicodeString {
         length: u16,
         maximum: u16,
@@ -1835,12 +1843,31 @@ mod direct {
                 tracing::warn!(status = format_args!("{status:#x}"), "victory_pages.so not loaded");
                 return None;
             }
+            // Its second call only if it has one: Wine does not check the
+            // number, and an older library has one.
+            let protects = std::fs::read(&path).is_ok_and(|bytes| bytes.windows(25).any(|w| w == b"victory_pages_has_protect"));
+            tracing::info!(protects, "victory_pages.so: protection changes without Wine available");
+            if protects {
+                victory_gpu::title_memory_protector(protect);
+            }
             Some((out[1], call))
         }
     }
 
     pub(super) fn on() -> bool {
         LIBRARY.is_some()
+    }
+
+    /// Makes the pages `[at, at + bytes)` the runtime shows read-only, or
+    /// read-write again (`writable`), without Wine (`victory_gpu`'s guards,
+    /// `VICTORY_DIRECT_PROTECT`). Only given to it if the library has the call.
+    fn protect(at: usize, bytes: usize, writable: bool) -> bool {
+        let Some((library, call)) = *LIBRARY else { return false };
+        let mut args = Protect { at, bytes, writable: usize::from(writable), result: 0 };
+        // SAFETY: the library's second call (checked present before this was
+        // handed out); the pages are title memory the runtime shows.
+        let status = unsafe { call(library, 1, (&raw mut args).cast()) };
+        status == 0 && args.result == 0
     }
 
     /// Shows the shared pages mapped at `from` at `at` as well.

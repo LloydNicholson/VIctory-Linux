@@ -44,9 +44,17 @@ SHOT_EVERY_MIN=3
 # VICTORY_DSP_PASS=4 VICTORY_DSP_PASS_GAIN=4: phone callers audible. Their voices go through the audio DSP's short
 # "phone speaker" convolution, which the runtime leaves silent; 4 passes those (impulse responses up to 65536 floats)
 # through dry, 4x louder (2 was still soft). Room reverbs stay silent as before.
+# VICTORY_DIRECT_PROTECT=1: the write guards on title memory (blocks made read-only to see the title's writes) change
+# their protection with victory_pages.so's own mprotect instead of Wine's VirtualProtect, which takes Wine's lock of
+# all memory (that the title's write faults take too): ~1,250 changes a frame, 63 -> ~29 ms of thread time, frames
+# 2-3% faster (boat checkpoint, alternated runs), pictures the same. Needs victory_pages.so built from this tree.
+# VICTORY_RAY_OFF=all (not set here): the title still sends its ray-tracing passes while the structure builder is off,
+# so they trace empty structures; leaving them out is ~20% faster (boat checkpoint 104 -> 84 ms) and takes the white
+# blotches of reflections off some floors, at the cost of the passes' own look. The title's rtDynamicShadows=false
+# setting changes nothing. VICTORY_BVH_BUILDER=1 (real structures) ran at ~5 fps in the apartment and darker.
 SWITCHES="VICTORY_TEXTURE_NO_WAIT=1 VICTORY_RELAY=2 VICTORY_WIDE_BACK=1 VICTORY_CARD_REHASH_RUNS=1 VICTORY_JOIN_COPIES=1
 VICTORY_INDIRECT_WINDOW=1 VICTORY_RELAY_COPY=1 VICTORY_CARD_STEPS=1 VICTORY_INDIRECT_BATCH=2 VICTORY_MAP_THREADS=1
 VICTORY_TITLE_PRIORITIES=0 VICTORY_CARD_AWAKE=1 VICTORY_SHOW_AFTER=0 VICTORY_AMBIENT=0.8 VICTORY_D3D12_DRED=light
 VICTORY_THIN=1 VICTORY_JOIN_PARTS=8 VICTORY_UPLOAD_AHEAD=1 VICTORY_TOLD_HOLES=1
 VICTORY_PORT_DESCRIPTORS=1 VICTORY_PORT_CBV=1 VICTORY_PORT_GUARD=1
-VICTORY_CARD_BUFFERS_MIN_MB=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_DSP_PASS=4 VICTORY_DSP_PASS_GAIN=4"
+VICTORY_CARD_BUFFERS_MIN_MB=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_DSP_PASS=4 VICTORY_DSP_PASS_GAIN=4 VICTORY_DIRECT_PROTECT=1"
