@@ -148,6 +148,10 @@ The two light-log runs without the fix (17:15, 17:22) each had a bare item (Tors
 (median 15.0 fps vs 15.2 and 15.4 without the fix). The longer window is bound ~2 million times in a few minutes
 (most root views, not just the bake's): memory cost not measured yet. Still to do for certainty: the plain-speed A/B.
 
+**A/B started 19:00, stopped by the user after 2 runs** (old-1 fix off: all right; fix-1: all right; montages in
+`ab3/`). The user keeps the fix on (launcher exe) and watches the tattoos in normal play instead. Note: since then the
+game resumes in a bathroom (another save point), so `tools/tattoo-route.sh` no longer reaches the shop.
+
 **Next (in this order):**
 1. A/B, alternating, same exe, plain speed: `play-tattoo-plain.conf` (fix on) vs `play-tattoo-plain-old.conf`
    (`VICTORY_ROOT_REACH_KB=0`). Aim for 4+ runs each. Without the fix, plain runs failed 5 of 6 today. Montages:
