@@ -1950,6 +1950,19 @@ impl HostHeap {
     /// with its write number, in the order to serve them
     /// ([`TextureQueue::due`]), and the queue's counts
     /// ([`TextureQueue::census`]).
+    /// Whether title slot `index` waits in the queue of textures picked by
+    /// index (written, not yet served).
+    pub(crate) fn texture_slot_queued(&self, index: u32) -> bool {
+        self.textures.lock().unwrap_or_else(|e| e.into_inner()).slots.contains_key(&index)
+    }
+
+    /// The queue entry (slot, write) of each of `slots` that waits, due or
+    /// not: what a bake draw reads, served ahead of the rest.
+    pub(crate) fn texture_slots_waiting_of(&self, slots: &[u32]) -> Vec<(u32, u64)> {
+        let textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
+        slots.iter().filter_map(|&i| textures.slots.get(&i).map(|w| (i, w.write))).collect()
+    }
+
     pub(crate) fn texture_slots_due(&self, frame: u64, max: usize) -> (Vec<(u32, u64)>, [u64; 5]) {
         let (due, census) = {
             let textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());

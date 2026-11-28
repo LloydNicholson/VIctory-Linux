@@ -224,6 +224,21 @@ static BAKE_SERVED: AtomicU64 = AtomicU64::new(0);
 const BAKE_PIXEL_SHADERS: [&str; 4] =
     ["c0a7fe77b1862e10", "0d1575a396dfe513", "b7cfd8dda91ebb6b", "280967ad158cee0b"];
 
+thread_local! {
+    /// The slots of the bake draw being prepared, for the pass it runs.
+    static BAKE_FIRST: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Slots of bake draws put ahead of the queue since the start.
+pub(crate) static BAKE_FIRST_SERVED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a bake draw's own slots are served first
+/// (`VICTORY_BAKE_SLOTS_FIRST=0`: not).
+fn bake_slots_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_SLOTS_FIRST").is_none_or(|v| v != "0"))
+}
+
 /// Since the start: early runs of the texture pass, and those of them
 /// made for a bake draw.
 pub(crate) static EARLY_TEXTURE_PASSES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -2284,12 +2299,18 @@ impl State {
             return;
         };
         let bake = bake && left > 0;
-        if bake && !first && bake_exact() {
+        // The slots this bake reads its art from, served first
+        // (`VICTORY_BAKE_SLOTS_FIRST=0`: not): they waited behind thousands of
+        // others while bake after bake drew nothing (the shop's tattoos bare).
+        let first_slots = if bake && bake_slots_first() { self.bake_slots(heap) } else { Vec::new() };
+        let waiting = !first_slots.is_empty() && first_slots.iter().any(|&i| host.texture_slot_queued(i));
+        if bake && !first && bake_exact() && !waiting {
             let (writes, noted) = host.texture_news();
             if !noted && BAKE_SERVED.load(Ordering::Relaxed) == writes + 1 {
                 return;
             }
         }
+        BAKE_FIRST.with(|f| *f.borrow_mut() = if waiting { first_slots } else { Vec::new() });
         let n = EARLY_TEXTURE_PASSES[usize::from(bake)].fetch_add(1, Ordering::Relaxed) + 1;
         if bake && n.is_power_of_two() {
             let [slots, due, ..] = HEAP_TEXTURES_QUEUE.each_ref().map(|c| c.load(Ordering::Relaxed));
@@ -2300,6 +2321,7 @@ impl State {
                 due_at_the_last_pass = due,
                 uploaded_so_far = HEAP_TEXTURES.load(Ordering::Relaxed),
                 refreshes_waited_for_bakes = crate::texture::BAKE_WAITED.load(Ordering::Relaxed),
+                bake_slots_put_first = BAKE_FIRST_SERVED.load(Ordering::Relaxed),
                 "a draw of the title's decoration bake: textures picked by index are uploaded first (VICTORY_BAKE_TEXTURES_MS=0: not)"
             );
         }
@@ -2482,6 +2504,15 @@ impl State {
             let again = AHEAD.swap(frame, Ordering::Relaxed) == frame;
             let (ahead, _) = host.texture_slots_due(frame + BAKE_AHEAD[usize::from(again)], 1 << 16);
             due.extend(ahead.into_iter().filter(|(index, _)| !known.contains(index)));
+        }
+        // A bake's own slots first, due or not ([`State::bake_slots`]).
+        let first: Vec<u32> = BAKE_FIRST.with(|f| std::mem::take(&mut *f.borrow_mut()));
+        if !first.is_empty() {
+            let front = host.texture_slots_waiting_of(&first);
+            due.retain(|(index, _)| !first.contains(index));
+            let n = front.len();
+            due.splice(0..0, front);
+            BAKE_FIRST_SERVED.fetch_add(n as u64, Ordering::Relaxed);
         }
         HEAP_TEXTURES_WAITING.store(census[0], Ordering::Relaxed);
         for (count, now) in HEAP_TEXTURES_QUEUE.iter().zip(census) {
@@ -3343,6 +3374,53 @@ impl State {
             text.push_str(&self.slots_text());
         }
         text
+    }
+
+    /// The title slots a bake draw picks textures from: every word of the
+    /// small buffers and constants its pixel program's table names that is a
+    /// texture view of `heap` (the decoration art; the frame listing found
+    /// them there, `slots_text`).
+    fn bake_slots(&self, heap: &crate::descriptor::Heap) -> Vec<u32> {
+        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+            return Vec::new();
+        };
+        let Some(stage) = p.stages.iter().find(|s| BAKE_PIXEL_SHADERS.contains(&s.shader.hash.as_str())) else {
+            return Vec::new();
+        };
+        let t = stage.translated();
+        let mut slots = Vec::new();
+        for u in t.used.iter().filter(|u| u.root == RootType::Table && u.kind != ResourceType::Sampler) {
+            let Some(Root::Table(table)) = self.roots_ref(false).get(usize::from(u.slot)) else {
+                continue;
+            };
+            let Some(view) = crate::descriptor::view(table + u64::from(u.table_offset_dwords) * 4) else {
+                continue;
+            };
+            let range = match &view {
+                View::Constant(address, size) => Some((*address, u64::from(*size))),
+                other => crate::descriptor::host::buffer_range(other),
+            };
+            let Some((address, len)) = range.filter(|r| r.1 <= 2048) else {
+                continue;
+            };
+            let mut bytes = vec![0u8; (len as usize).min(512) & !3];
+            if bytes.is_empty() || !crate::host::read_into(address as *const u8, &mut bytes) {
+                continue;
+            }
+            for w in bytes.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])) {
+                if w != 0
+                    && !slots.contains(&w)
+                    && heap
+                        .handle(w)
+                        .and_then(crate::descriptor::view)
+                        .as_ref()
+                        .is_some_and(crate::descriptor::host::is_texture_view)
+                {
+                    slots.push(w);
+                }
+            }
+        }
+        slots
     }
 
     /// For the frame listing, after a draw whose shader `VICTORY_LIST_SLOTS`

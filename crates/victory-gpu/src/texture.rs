@@ -2593,6 +2593,7 @@ static COPY_SUBMITTED: Mutex<std::collections::BTreeMap<usize, u64>> = Mutex::ne
 
 /// At a list's submission: whether a list submitted before it copied into
 /// `resource`.
+#[cfg(feature = "diagnostics")]
 pub(crate) fn copied_by_earlier(resource: usize) -> bool {
     COPY_SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&resource)
 }
