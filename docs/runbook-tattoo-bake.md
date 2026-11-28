@@ -158,6 +158,16 @@ the copy (0 times in these runs). Next:
   machinery in `texture.rs` already copies between formats of one texel width; BC3 view over a BC3 atlas is the same
   format).
 
+**Run of 08:10 (cause-1 fix on, `play-tattoo-fix.conf`):** Torso and Back right, Right Arm bare.
+- **Placed-view hypothesis: not supported.** No BC3 (f77/f78) view is placed over any atlas's memory; the views
+  there are BC7/BC1 ones left by textures that held that memory before.
+- **The atlas dumps don't match the screen**: at their copy frames Torso's atlas was black and Right Arm's held other
+  textures' bytes, yet Torso drew right. So the dump either reads the atlas before the frame's copy has run, or the
+  skin reads a different texture. The earlier "atlas right at the copy frame" observations can't be trusted for
+  timing either. The late-inline-upload warnings (cause 1) come from the log and still stand.
+- Next: find the skin draw itself and the slot it picks the decoration from (by-index pick in the ped shader;
+  `VICTORY_LIST_SLOTS` did not decode it), and read that texture after the frame has run.
+
 **Other diagnostics added:** `<capture>\atlas` dumps recent atlases at the next present; bake log records copies
 into BC textures with their level; ops listing no longer truncated; `go` trigger re-armable.
 
