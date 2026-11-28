@@ -1956,14 +1956,14 @@ impl HostHeap {
         self.textures.lock().unwrap_or_else(|e| e.into_inner()).slots.contains_key(&index)
     }
 
-    /// A bake draw reads title slot `index` (record at `handle`): if its
-    /// host slot was not made from that record and the queue does not hold
-    /// it (written this frame, or found among records copied as bytes later),
-    /// it is queued now, due at once.
-    pub(crate) fn queue_for_bake(&self, index: u32, handle: u64, frame: u64) -> bool {
-        if self.texture_slot_made_from(index, handle) {
-            return false;
-        }
+    /// A bake draw reads title slot `index` (record at `handle`): if the
+    /// queue does not hold it, it is queued now, due at once, made or not.
+    /// Not made: written this frame, or found among records copied as bytes
+    /// later. Made: its texture may have been uploaded while the title was
+    /// still writing the art into memory already mapped (the art slots of a
+    /// bake that drew nothing were made, uploaded and out of the queue); the
+    /// pass looks again and uploads only what changed.
+    pub(crate) fn queue_for_bake(&self, index: u32, _handle: u64, frame: u64) -> bool {
         let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
         if textures.slots.contains_key(&index) {
             return false;
