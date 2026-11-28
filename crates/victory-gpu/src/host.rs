@@ -7103,10 +7103,13 @@ impl HostList {
                     // go over what it wrote. The decoration atlas the
                     // title copies its bakes into came out as block noise
                     // or bare skin in the tattoo shop, now and then.
-                    // `VICTORY_PRELUDE_HOST_WRITTEN=1`: uploaded, as before.
-                    if crate::texture::copied_by_earlier(*resource)
+                    // Opt-in (`VICTORY_PRELUDE_SKIP=1`): with it on by default
+                    // the skin came out bare and shiny in the shop - likely a
+                    // texture the title copies only some levels into (streamed
+                    // mips) lost the upload its other levels needed.
+                    if prelude_skip()
+                        && crate::texture::copied_by_earlier(*resource)
                         && !deferred.copied_into.contains(resource)
-                        && !prelude_host_written()
                     {
                         staging.take_upload();
                         let n = PRELUDE_SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
@@ -11719,10 +11722,10 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
 /// since they were recorded (`HostList::prelude`).
 pub(crate) static PRELUDE_SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// `VICTORY_PRELUDE_HOST_WRITTEN=1`: such uploads are made anyway, as before.
-fn prelude_host_written() -> bool {
+/// `VICTORY_PRELUDE_SKIP=1`: such uploads are left out (off: made, as before).
+fn prelude_skip() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_HOST_WRITTEN").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_SKIP").is_some_and(|v| v == "1"))
 }
 
 /// Inline uploads submitted after another list's copy wrote their texture
