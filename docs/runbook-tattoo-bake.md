@@ -83,6 +83,32 @@ speckles (cashier at the counter), or smooth, low-detail, shiny skin.
 3. When it works: decide with the user whether fix 1 goes to `dev` / a PR (the user's PRs go to
    avatarmanz), and push to both remotes.
 
+## Automated runs (2026-11-28 06:10 on, branch `claude/tattoo-ops-listing`)
+
+The user allowed stopping and starting the game at will. Claude drives it itself:
+
+- **Live pad:** `VICTORY_PAD_FILE=<path>` (diagnostics builds) holds what the file lists on pad 1, merged with a real
+  pad: `A B X Y LB RB LS RS Up Down Left Right Menu View`, `LT RT` or `LT=0.5`, sticks `LX= LY= RX= RY=` (-1..1, up
+  positive). `~/.local/share/victory-proton/tools/pad.sh hold|set|clear|tap|shot` writes it.
+- **Pictures:** touching `<capture folder>\shot` saves the next presented frame (`shot-frame.txt` names it), whatever
+  window is in front. `pad.sh shot <name>` -> `<capture>/shots/<name>.jpg`.
+- **Route:** `tools/tattoo-route.sh` from a fresh start: wait, A (start screen), A (after the load), turn the camera
+  (shop is behind the player), walk in, at the counter hold LT then Y (Tattoos & Piercings), Right Arm, RB (Standard).
+  First item: Man's Ruin, Outline; D-pad Down/Up changes style.
+- **Bake log:** `VICTORY_LOG_BAKES=1` writes every bake draw (any frame) to `<capture>/bakes.txt` and saves its
+  targets as `bake-<frame>-*.png`. Configs: `play-tattoo-auto.conf` (bake log + live pad), `play-tattoo-slots.conf`
+  (plus 2 trigger frames with every draw's picked slots, `VICTORY_LIST_SLOTS`).
+
+### Findings (06:25)
+
+- Reproduced on Man's Ruin: Outline and Colored right; **Shaded = purple/brown noise over the whole arm and chest**,
+  unchanged minutes later.
+- The albedo bake target (2048x2048 f27) is the same for Colored and Shaded (211 pixels differ) and holds the line
+  art; the four f28 targets are always empty.
+- Switching styles again makes **no new bakes**, yet only Shaded is noise. So the style is chosen when the skin is
+  drawn, from a texture picked by index, and that texture is what's broken. The bake is not the cause for Shaded.
+- Next: diff the skin draw's picked slots in a Colored frame vs a Shaded frame (`play-tattoo-slots.conf`).
+
 ## How to work with the user's setup
 
 - **Play:** the user plays from the desktop launcher (`~/.local/share/applications/victory-linux.desktop`,
