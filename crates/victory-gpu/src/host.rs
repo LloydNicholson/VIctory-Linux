@@ -2567,6 +2567,12 @@ struct Deferred {
     textures: std::collections::HashSet<usize>,
     /// Last GPU source copied into each aliased host texture in this list.
     texture_aliases: std::collections::HashMap<usize, usize>,
+    /// Title textures this list uploads inline (diagnostics), and the
+    /// ones its copies write: at submission, an inline upload of one that
+    /// another list's copy wrote since is told (`HostList::prelude`).
+    #[cfg(feature = "diagnostics")]
+    inline_uploads: Vec<usize>,
+    copied_into: Vec<usize>,
     /// Title-written textures whose staging buffer is copied into the host
     /// texture in this list's prelude if refreshed or not uploaded yet.
     /// (With the title texture, to look again at submission whether a host
@@ -7066,20 +7072,42 @@ impl HostList {
         let host_state = |state: u32| D3D12_RESOURCE_STATES(state as i32);
         // `run_deferred` has already refreshed each staging buffer, so we
         // know here exactly which textures need a GPU copy on this submission.
+        #[cfg(feature = "diagnostics")]
+        {
+            // Preludes are made in submission order: what lists submitted
+            // before this one copied into.
+            let deferred = self.deferred();
+            for &r in &deferred.inline_uploads {
+                if crate::texture::copied_by_earlier(r) && !deferred.copied_into.contains(&r) {
+                    let n = INLINE_LATE.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n <= 16 || n.is_power_of_two() {
+                        tracing::warn!(
+                            n,
+                            resource = format!("{r:#x}"),
+                            "an inline upload recorded before another list's copy wrote the texture runs after it (title memory over the copy)"
+                        );
+                    }
+                }
+            }
+        }
         let uploads: Vec<_> = {
             let deferred = self.deferred();
             deferred
                 .texture_uploads
                 .iter()
                 .filter_map(|(copy, staging, resource)| {
-                    // A host copy wrote the texture after this list recorded
-                    // the upload (another thread's list, submitted first):
+                    // A host copy of a list submitted before this one wrote
+                    // the texture after this list recorded the upload (lists
+                    // are recorded on several threads):
                     // title memory, which that copy never reached, would
                     // go over what it wrote. The decoration atlas the
                     // title copies its bakes into came out as block noise
                     // or bare skin in the tattoo shop, now and then.
                     // `VICTORY_PRELUDE_HOST_WRITTEN=1`: uploaded, as before.
-                    if crate::texture::host_wrote(*resource) && !prelude_host_written() {
+                    if crate::texture::copied_by_earlier(*resource)
+                        && !deferred.copied_into.contains(resource)
+                        && !prelude_host_written()
+                    {
                         staging.take_upload();
                         let n = PRELUDE_SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
                         if n <= 8 || n.is_power_of_two() {
@@ -7091,10 +7119,11 @@ impl HostList {
                         }
                         return None;
                     }
+                    let first = !staging.was_uploaded();
                     if staging.take_upload() {
                         #[cfg(feature = "diagnostics")]
                         crate::copystat::add(crate::copystat::C::TexUploads, 1);
-                        Some((copy.clone(), staging.clone()))
+                        Some((copy.clone(), staging.clone(), first))
                     } else {
                         #[cfg(feature = "diagnostics")]
                         crate::copystat::add(crate::copystat::C::TexSkipped, 1);
@@ -7103,6 +7132,7 @@ impl HostList {
                 })
                 .collect()
         };
+        crate::texture::copies_submitted(&self.deferred().copied_into);
         let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         // The copies (depth texture, twin, whether into the twin); the
         // sides are then as this list leaves them.
@@ -7154,7 +7184,29 @@ impl HostList {
                 }
             }
         }
-        for (copy, _) in &uploads {
+        // A texture cut from a block may lie where another did: what the
+        // card holds of that one is done with before the first upload into
+        // this one (as `crate::texture::upload_from` does in a list).
+        let aliasing: Vec<D3D12_RESOURCE_BARRIER> = if crate::pool::on() {
+            uploads
+                .iter()
+                .filter(|u| u.2)
+                .map(|(copy, _, _)| D3D12_RESOURCE_BARRIER {
+                    Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
+                    Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                        Aliasing: std::mem::ManuallyDrop::new(D3D12_RESOURCE_ALIASING_BARRIER {
+                            pResourceBefore: std::mem::ManuallyDrop::new(None),
+                            // SAFETY: a borrowed pointer the barrier never releases.
+                            pResourceAfter: unsafe { std::mem::transmute_copy(&copy.texture) },
+                        }),
+                    },
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for (copy, _, _) in &uploads {
             let key = std::sync::Arc::as_ptr(copy) as usize;
             if copying.contains_key(&key) {
                 continue;
@@ -7197,13 +7249,16 @@ impl HostList {
         let recorded = unsafe {
             allocator.Reset().and_then(|()| {
                 list.Reset(allocator, None)?;
+                if !aliasing.is_empty() {
+                    list.ResourceBarrier(&aliasing);
+                }
                 if !to_copy.is_empty() {
                     list.ResourceBarrier(&to_copy);
                 }
                 for (depth, twin, colour) in &syncs {
                     record_twin_copy(list, &depth.texture, twin, *colour);
                 }
-                for (copy, staging) in &uploads {
+                for (copy, staging, _) in &uploads {
                     staging.record_copy(list, &copy.texture);
                 }
                 if !barriers.is_empty() {
@@ -7775,6 +7830,17 @@ impl HostList {
     /// submitted, keeping it alive until the list is reset.
     pub(crate) fn defer_texture(&self, staging: std::sync::Arc<crate::texture::Staging>) {
         self.deferred().copies.push(Step::Texture(staging));
+    }
+
+    /// Notes an inline upload of title texture `resource` (diagnostics).
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn note_inline_upload(&self, resource: usize) {
+        self.deferred().inline_uploads.push(resource);
+    }
+
+    /// Notes a copy of this list into title texture `resource`.
+    pub(crate) fn note_copied_into(&self, resource: usize) {
+        self.deferred().copied_into.push(resource);
     }
 
     /// Copies `staging` into `copy` in this list's prelude when submitted,
@@ -11656,3 +11722,9 @@ fn prelude_host_written() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_HOST_WRITTEN").is_some_and(|v| v == "1"))
 }
+
+/// Inline uploads submitted after another list's copy wrote their texture
+/// (diagnostics, `HostList::prelude`).
+#[cfg(feature = "diagnostics")]
+pub(crate) static INLINE_LATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+

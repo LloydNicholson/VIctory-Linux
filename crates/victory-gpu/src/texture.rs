@@ -652,6 +652,8 @@ pub(crate) fn forget(resource: usize) {
     if let Some(set) = set.as_mut() {
         set.remove(&resource);
     }
+    drop(set);
+    COPY_SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&resource);
     // Its memory may be given to other textures now (run 177: most of the
     // "HERO LEAD" lines were views in memory a released texture had held).
     HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, d| d.5 != resource);
@@ -839,6 +841,26 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         };
         staging.expected.store(there, Relaxed);
     }
+    // In the prelude, not here (`VICTORY_FIRST_UPLOAD_PRELUDE=0`: here, as
+    // before): there, at submission, an upload of a texture a host copy of
+    // a list submitted earlier wrote is left out. Lists are recorded on
+    // several threads: one that samples the title's new decoration atlas
+    // uploaded its title memory (zeros, or another texture's bytes) after
+    // the bake's copy into it had run - the shop's tattoos came out bare or
+    // as block noise now and then. Levels on demand, a prefill from the
+    // store and a host copy grown from fewer levels keep the upload here.
+    let prefilled = copy.prefill.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    if first_upload_prelude()
+        && !staging.on_demand
+        && !prefilled
+        && !(staging.first == staging.level0 && copy.grown.load(Relaxed))
+    {
+        list.defer_texture(staging.clone());
+        list.defer_texture_upload(copy.clone(), staging, resource as usize);
+        return;
+    }
+    #[cfg(feature = "diagnostics")]
+    list.note_inline_upload(resource as usize);
     const COPY_DEST: u32 = 0x400;
     // A texture cut from a block may lie where another did: what the card
     // holds of that one is done with before the first upload into this one.
@@ -1252,6 +1274,11 @@ impl Staging {
     /// Whether this staging buffer needs to be copied into its host texture
     /// now (first upload or detiled since the last upload), marking it
     /// uploaded. Called from `HostList::prelude` after `refresh` has run.
+    /// Whether a list's copy has put the staging buffer in the host copy.
+    pub(crate) fn was_uploaded(&self) -> bool {
+        self.uploaded.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub(crate) fn take_upload(&self) -> bool {
         use std::sync::atomic::Ordering::AcqRel;
         let first = !self.uploaded.swap(true, AcqRel);
@@ -2541,5 +2568,31 @@ mod allocation_costs {
             timed("texture placed in 64 MB heaps", N, 1, &place);
             timed("texture placed in 64 MB heaps", N, 8, &place);
         }
+    }
+}
+
+/// Whether first uploads of title memory go in the list's prelude
+/// (`VICTORY_FIRST_UPLOAD_PRELUDE=0`: recorded where the list uses the
+/// texture, as before).
+fn first_upload_prelude() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FIRST_UPLOAD_PRELUDE").is_none_or(|v| v != "0"))
+}
+
+/// Title textures that host copies of submitted lists wrote, in submission
+/// order (`HostList::prelude` adds a list's at its submission); a texture
+/// leaves when the title releases it.
+static COPY_SUBMITTED: Mutex<std::collections::BTreeSet<usize>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// At a list's submission: whether a list submitted before it copied into
+/// `resource`.
+pub(crate) fn copied_by_earlier(resource: usize) -> bool {
+    COPY_SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&resource)
+}
+
+/// At a list's submission, after its own checks: what its copies wrote.
+pub(crate) fn copies_submitted(resources: &[usize]) {
+    if !resources.is_empty() {
+        COPY_SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()).extend(resources.iter().copied());
     }
 }
