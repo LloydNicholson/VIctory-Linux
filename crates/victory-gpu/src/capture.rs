@@ -1275,6 +1275,8 @@ struct TexelSample {
     what: String,
     target: usize,
     at: Option<u64>,
+    /// The target's format: R16G16B16A16_FLOAT, or 8-bit RGBA (27-32).
+    format: u32,
 }
 
 struct TexelFrame {
@@ -1341,7 +1343,10 @@ pub(crate) fn trace_texels(list: &crate::host::HostList, targets: &[usize], what
         let Some(copy) = crate::resource::host_copy(t as crate::object::This) else { continue };
         // SAFETY: a live resource.
         let d = unsafe { copy.texture.GetDesc() };
-        if d.Format != DXGI_FORMAT_R16G16B16A16_FLOAT
+        // 8-bit RGBA targets too, the first of a draw only (the albedo of
+        // the title's G-buffer: which draw paints the skin's decorations).
+        let eight = matches!(d.Format.0, 27..=32) && targets.first() == Some(&t);
+        if (d.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && !eight)
             || d.Width < u64::from(x + w)
             || d.Height < y + h
             || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
@@ -1353,7 +1358,7 @@ pub(crate) fn trace_texels(list: &crate::host::HostList, targets: &[usize], what
         }
         let Some(buffer) = f.buffer.clone() else { break };
         if f.next + bytes > TEXEL_BYTES {
-            f.samples.push(TexelSample { list: me, what: format!("{what} (no room)"), target: t, at: None });
+            f.samples.push(TexelSample { list: me, what: format!("{what} (no room)"), target: t, at: None, format: d.Format.0 as u32 });
             continue;
         }
         let at = f.next;
@@ -1377,7 +1382,7 @@ pub(crate) fn trace_texels(list: &crate::host::HostList, targets: &[usize], what
                     PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                         Offset: at,
                         Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                            Format: d.Format,
                             Width: w,
                             Height: h,
                             Depth: 1,
@@ -1403,11 +1408,11 @@ pub(crate) fn trace_texels(list: &crate::host::HostList, targets: &[usize], what
                 )]);
             }
         }
-        f.samples.push(TexelSample { list: me, what: what.clone(), target: t, at: Some(at) });
+        f.samples.push(TexelSample { list: me, what: what.clone(), target: t, at: Some(at), format: d.Format.0 as u32 });
         sampled = true;
     }
     if !sampled {
-        f.samples.push(TexelSample { list: me, what, target: 0, at: None });
+        f.samples.push(TexelSample { list: me, what, target: 0, at: None, format: 0 });
     }
 }
 
@@ -1436,6 +1441,25 @@ fn texel_report(frame: u64) {
             let _ = writeln!(out, "{n} list {:#x} -  {}", s.list, s.what);
             continue;
         };
+        if matches!(s.format, 27..=32) {
+            // The box's average colour before the draw: the draw after
+            // which it changes painted it.
+            let mut sum = [0u64; 3];
+            for row in 0..h as usize {
+                // SAFETY: the slot's rows lie inside the mapped buffer.
+                let line = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(at as usize + row * pitch), w as usize * 4) };
+                for texel in line.chunks_exact(4) {
+                    for k in 0..3 {
+                        sum[k] += u64::from(texel[k]);
+                    }
+                }
+            }
+            let n_texels = u64::from(w * h).max(1);
+            let avg = sum.map(|c| c / n_texels);
+            sampled += 1;
+            let _ = writeln!(out, "{n} list {:#x} target {:#x} f{} rgb {avg:?} {}", s.list, s.target, s.format, s.what);
+            continue;
+        }
         let (mut nan, mut inf, mut huge, mut most, mut sum) = (0u32, 0u32, 0u32, 0f32, 0f64);
         for row in 0..h as usize {
             // SAFETY: the slot's rows lie inside the mapped buffer.
