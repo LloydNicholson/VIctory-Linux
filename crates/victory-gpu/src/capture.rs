@@ -522,6 +522,17 @@ pub(crate) fn bake_copy(list: usize, dst: usize, level: Option<u32>, src: usize,
             d.Width, d.Height, d.Format.0, d.MipLevels
         );
     }
+    {
+        let mut recent = RECENT_ATLASES.lock().unwrap_or_else(|e| e.into_inner());
+        if !recent.iter().any(|&(r, _)| r == dst)
+            && let Some(copy) = crate::resource::host_copy(dst as crate::object::This)
+        {
+            if recent.len() >= 8 {
+                recent.remove(0);
+            }
+            recent.push((dst, copy));
+        }
+    }
     let mut waiting = BAKE_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
     for r in [dst, src] {
         if !waiting.iter().any(|&(w, _)| w == r)
@@ -529,6 +540,48 @@ pub(crate) fn bake_copy(list: usize, dst: usize, level: Option<u32>, src: usize,
         {
             waiting.push((r, copy));
         }
+    }
+}
+
+/// The last block-compressed textures bake copies wrote ([`bake_copy`]),
+/// with the host copy they had then.
+#[cfg(feature = "diagnostics")]
+static RECENT_ATLASES: std::sync::Mutex<Vec<(usize, std::sync::Arc<crate::resource::HostTexture>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// `<folder>\atlas` (with [`bakes_on`]): at the next present, the recent
+/// atlases are saved as `atlas-<frame>-<i>-...` with what they hold then,
+/// and whether each is still the title texture's host copy goes to
+/// `bakes.txt` (a script touches it while the screen shows the tattoos).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn atlas_asked() -> bool {
+    bakes_on() && folder().is_some_and(|f| f.join("atlas").exists())
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn dump_atlases(frame: u64) {
+    use std::io::Write;
+    let Some(folder) = folder() else { return };
+    let _ = std::fs::remove_file(folder.join("atlas"));
+    let recent = RECENT_ATLASES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(host) = crate::host::host() else { return };
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("bakes.txt")).ok();
+    for (i, (resource, copy)) in recent.iter().enumerate() {
+        let now = crate::resource::host_copy(*resource as crate::object::This);
+        let same = now.as_ref().is_some_and(|n| std::sync::Arc::ptr_eq(n, copy));
+        if let Some(f) = log.as_mut() {
+            let _ = writeln!(
+                f,
+                "atlas frame {frame} {i} {resource:#x} host copy {} host_written {}",
+                if now.is_none() { "gone" } else if same { "same" } else { "REPLACED" },
+                crate::texture::host_wrote(*resource)
+            );
+        }
+        let texture = &now.as_ref().unwrap_or(copy).texture;
+        // SAFETY: a live resource.
+        let d = unsafe { texture.GetDesc() };
+        let state = now.as_ref().unwrap_or(copy).state.load(std::sync::atomic::Ordering::Relaxed);
+        dump_one_as(host, texture, state, "atlas", frame, i, *resource as crate::object::This, &d);
     }
 }
 

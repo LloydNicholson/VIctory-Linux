@@ -983,6 +983,10 @@ extern "system" fn present(
             before_sync();
             crate::capture::dump_bake_targets(frame);
         }
+        if crate::capture::atlas_asked() {
+            before_sync();
+            crate::capture::dump_atlases(frame);
+        }
     }
     #[cfg(windows)]
     if behind::on() && !this.is_null() {
