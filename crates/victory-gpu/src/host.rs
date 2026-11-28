@@ -7107,7 +7107,11 @@ impl HostList {
                     // the skin came out bare and shiny in the shop - likely a
                     // texture the title copies only some levels into (streamed
                     // mips) lost the upload its other levels needed.
+                    // Only a first upload (never uploaded): a refresh after
+                    // a copy is the title writing new contents, and leaving
+                    // those out still left the skin bare and shiny now and then.
                     if prelude_skip()
+                        && !staging.was_uploaded()
                         && !deferred.copied_into.iter().any(|e| e.0 == *resource)
                         && crate::texture::wholly_copied_by_earlier(*resource, {
                             // SAFETY: a live resource.
