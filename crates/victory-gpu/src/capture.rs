@@ -422,9 +422,93 @@ pub(crate) fn note_target(resource: crate::object::This) {
     let mut targets = TARGETS.lock().unwrap_or_else(|e| e.into_inner());
     if !targets.iter().any(|&(r, _)| r == resource as usize)
         && let Some(copy) = crate::resource::host_copy(resource)
+        && dump_size_wanted(&copy.texture)
     {
         targets.push((resource as usize, copy));
     }
+}
+
+/// `VICTORY_LOG_BAKES=1` (with `VICTORY_CAPTURE`): every draw of the
+/// title's decoration bake programs, in any frame, is written to
+/// `bakes.txt` (its ops line: targets and the heap slots it picks from) and
+/// its targets are saved at that frame's present as
+/// `bake-<frame>-<i>-<resource>-<w>x<h>-f<format>.png`. A bake runs once per
+/// selection change (shop tattoos, faces), which a clip-key trigger timed
+/// by hand kept missing.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn bakes_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| folder().is_some() && crate::switch::on("VICTORY_LOG_BAKES"))
+}
+
+/// Bake targets waiting for their frame's present ([`bakes_on`]).
+#[cfg(feature = "diagnostics")]
+static BAKE_TARGETS: std::sync::Mutex<Vec<(usize, std::sync::Arc<crate::resource::HostTexture>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A bake draw being recorded: its ops line, and its targets noted.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn bake_draw(list: usize, text: String, targets: &[usize]) {
+    use std::io::Write;
+    let Some(folder) = folder() else { return };
+    let frame = crate::queue::presented() + 1;
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("bakes.txt")) {
+        let _ = writeln!(f, "bake {n} frame {frame} list {list:#x} {text}");
+    }
+    if n.is_power_of_two() {
+        tracing::info!(n, frame, "bake draws written to bakes.txt (VICTORY_LOG_BAKES)");
+    }
+    let mut waiting = BAKE_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
+    for &t in targets {
+        if t != 0
+            && !waiting.iter().any(|&(r, _)| r == t)
+            && let Some(copy) = crate::resource::host_copy(t as crate::object::This)
+        {
+            waiting.push((t, copy));
+        }
+    }
+}
+
+/// Whether bake targets wait to be saved at this present.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn bake_targets_waiting() -> bool {
+    bakes_on() && !BAKE_TARGETS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
+/// At the present of `frame`: saves the bake targets noted since the last.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn dump_bake_targets(frame: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let targets = std::mem::take(&mut *BAKE_TARGETS.lock().unwrap_or_else(|e| e.into_inner()));
+    let Some(host) = crate::host::host() else { return };
+    for (i, (resource, copy)) in targets.iter().enumerate() {
+        let texture = &copy.texture;
+        // SAFETY: a live resource.
+        let d = unsafe { texture.GetDesc() };
+        if d.SampleDesc.Count > 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
+            continue;
+        }
+        let state = copy.state.load(Relaxed);
+        dump_one_as(host, texture, state, "bake", frame, i, *resource as crate::object::This, &d);
+    }
+}
+
+/// `VICTORY_DUMP_TARGETS_SIZE=<w>x<h>`: only targets of that size are saved
+/// (the decoration bake's 2048x2048 skin targets: saving all ~260 targets of
+/// a frame took ~2.5 s a frame, and the menus missed key presses meanwhile).
+fn dump_size_wanted(texture: &ID3D12Resource) -> bool {
+    static SIZE: std::sync::OnceLock<Option<(u64, u32)>> = std::sync::OnceLock::new();
+    let size = SIZE.get_or_init(|| {
+        let v = std::env::var("VICTORY_DUMP_TARGETS_SIZE").ok()?;
+        let (w, h) = v.trim().split_once(['x', 'X'])?;
+        Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+    });
+    let Some((w, h)) = *size else { return true };
+    // SAFETY: a live resource.
+    let d = unsafe { texture.GetDesc() };
+    d.Width == w && d.Height == h
 }
 
 /// At the present of frame `frame`: saves the noted targets.
@@ -450,6 +534,21 @@ fn dump_one(
     host: &crate::host::Host,
     texture: &ID3D12Resource,
     state: u32,
+    frame: u64,
+    i: usize,
+    resource: crate::object::This,
+    d: &D3D12_RESOURCE_DESC,
+) {
+    dump_one_as(host, texture, state, "frame", frame, i, resource, d);
+}
+
+/// As [`dump_one`], the file named `<prefix>-<frame>-...`.
+#[allow(clippy::too_many_arguments)]
+fn dump_one_as(
+    host: &crate::host::Host,
+    texture: &ID3D12Resource,
+    state: u32,
+    prefix: &str,
     frame: u64,
     i: usize,
     resource: crate::object::This,
@@ -518,7 +617,7 @@ fn dump_one(
         }
         if let Some(rgba) = to_rgba(f.Format.0 as u32, f.Width as usize, f.Height as usize, pitch, rows) {
             let name = format!(
-                "frame-{frame}-{i:02}-{resource:?}-{}x{}-f{}",
+                "{prefix}-{frame}-{i:02}-{resource:?}-{}x{}-f{}",
                 d.Width, d.Height, d.Format.0
             );
             save_as(&name, f.Width, f.Height, f.Width as usize * 4, false, &rgba);

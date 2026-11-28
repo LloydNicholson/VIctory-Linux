@@ -3175,6 +3175,24 @@ impl State {
         }
     }
 
+    /// With `VICTORY_LOG_BAKES=1`: a draw of the title's decoration bake
+    /// programs goes to `bakes.txt` with its targets, in any frame
+    /// ([`crate::capture::bake_draw`]).
+    #[cfg(feature = "diagnostics")]
+    fn note_bake(&self, list: &HostList, kind: impl FnOnce() -> String) {
+        if !crate::capture::bakes_on() {
+            return;
+        }
+        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+            return;
+        };
+        if !p.stages.iter().any(|s| BAKE_PIXEL_SHADERS.contains(&s.shader.hash.as_str())) {
+            return;
+        }
+        let text = self.op_text(kind(), false);
+        crate::capture::bake_draw(std::ptr::from_ref(list) as usize, text, &self.targets);
+    }
+
     #[cfg(feature = "diagnostics")]
     fn op_text(&self, kind: String, compute: bool) -> String {
         use std::fmt::Write;
@@ -3524,6 +3542,8 @@ impl State {
                     crate::capture::trace_texels(list, &self.targets, || self.trace_name("mesh"));
                     #[cfg(feature = "diagnostics")]
                     list.note_op(|| self.op_text(format!("mesh {x}"), false));
+                    #[cfg(feature = "diagnostics")]
+                    self.note_bake(list, || format!("mesh {x}"));
                     self.mesh_scissor(list, true);
                     #[cfg(feature = "diagnostics")]
                     if let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) {
@@ -4071,6 +4091,8 @@ impl State {
             crate::capture::trace_texels(list, &self.targets, || self.trace_name("draw"));
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("draw {count}x{instances}"), false));
+            #[cfg(feature = "diagnostics")]
+            self.note_bake(list, || format!("draw {count}x{instances}"));
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -4178,6 +4200,8 @@ impl State {
             crate::capture::trace_texels(list, &self.targets, || self.trace_name("indexed"));
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
+            #[cfg(feature = "diagnostics")]
+            self.note_bake(list, || format!("indexed {indices}x{instances}"));
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -4465,6 +4489,10 @@ impl State {
         list.note_op(|| {
             self.op_text(format!("indirect kind {kind} max {max} at {arguments:#x}"), kind == DISPATCH)
         });
+        #[cfg(feature = "diagnostics")]
+        if kind != DISPATCH {
+            self.note_bake(list, || format!("indirect kind {kind} max {max} at {arguments:#x}"));
+        }
         #[cfg(feature = "diagnostics")]
         list.ran_indirect(p.pso.as_raw() as usize, &p.name, kind, max, &self.user);
         if kind == MESH {

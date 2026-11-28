@@ -979,6 +979,10 @@ extern "system" fn present(
             before_sync();
             crate::capture::dump_targets(frame);
         }
+        if crate::capture::bake_targets_waiting() {
+            before_sync();
+            crate::capture::dump_bake_targets(frame);
+        }
     }
     #[cfg(windows)]
     if behind::on() && !this.is_null() {
