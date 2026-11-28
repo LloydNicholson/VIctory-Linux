@@ -205,7 +205,28 @@ pub(crate) fn wanted(n: u64) -> bool {
     // run, so single frames cannot be compared between runs).
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
     let in_world = world_on() && first != u64::MAX && n > first && (n - first).is_multiple_of(8);
-    folder().is_some() && (n.is_power_of_two() || listed(n) || before_world || in_world)
+    folder().is_some() && (n.is_power_of_two() || listed(n) || before_world || in_world || shot_asked(n))
+}
+
+/// The file `<folder>\shot` asks for the next presented frame's picture
+/// (`frame-<n>.png`, half size; `shot-frame.txt` then holds `n`), for a
+/// script outside the game that looks while it drives it
+/// (`VICTORY_PAD_FILE`), whatever window is in front. Looked for once a
+/// frame; the answer is kept for the frame (asked twice at its present).
+fn shot_asked(n: u64) -> bool {
+    static LAST: std::sync::Mutex<(u64, bool)> = std::sync::Mutex::new((u64::MAX, false));
+    let Some(folder) = folder() else { return false };
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 == n {
+        return last.1;
+    }
+    let shot = folder.join("shot");
+    let asked = shot.exists() && std::fs::remove_file(&shot).is_ok();
+    if asked {
+        let _ = std::fs::write(folder.join("shot-frame.txt"), n.to_string());
+    }
+    *last = (n, asked);
+    asked
 }
 
 /// Saves 8-bit RGBA or BGRA rows (`pitch` bytes apart) as frame `n`.

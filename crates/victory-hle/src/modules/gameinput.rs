@@ -152,6 +152,66 @@ fn merged(a: PadState, b: PadState) -> PadState {
     }
 }
 
+/// Debugging aid: `VICTORY_PAD_FILE=<path>` names a text file read about
+/// every 25 ms; what it lists is held on the first pad (merged with a real
+/// one) until the file changes. Words, any order: buttons `A B X Y LB RB LS
+/// RS Up Down Left Right Menu View`, triggers `LT RT` (all the way) or
+/// `LT=0.5`, sticks `LX= LY= RX= RY=` from -1 to 1 (up positive). Empty or
+/// missing: nothing held. A script outside the game drives it (walking to a
+/// place, opening a menu) without the window's focus.
+#[cfg(feature = "diagnostics")]
+fn live_pad() -> Option<PadState> {
+    static PATH: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("VICTORY_PAD_FILE").ok());
+    static LAST: Mutex<Option<(Instant, Option<PadState>)>> = Mutex::new(None);
+    let path = PATH.as_ref()?;
+    let mut last = lock(&LAST);
+    if let Some((at, pad)) = *last
+        && at.elapsed() < Duration::from_millis(25)
+    {
+        return pad;
+    }
+    let pad = std::fs::read_to_string(path).ok().map(|text| parse_pad(&text)).filter(|p| *p != PadState::default());
+    *last = Some((Instant::now(), pad));
+    pad
+}
+
+/// The words of a [`live_pad`] file as a pad reading.
+#[cfg(feature = "diagnostics")]
+fn parse_pad(text: &str) -> PadState {
+    let mut pad = PadState::default();
+    for word in text.split_whitespace() {
+        let (name, value) = match word.split_once('=') {
+            Some((n, v)) => (n, v.parse::<f32>().ok().map(|v| v.clamp(-1.0, 1.0))),
+            None => (word, None),
+        };
+        let full = value.unwrap_or(1.0);
+        match name.to_ascii_uppercase().as_str() {
+            "A" => pad.buttons |= A,
+            "B" => pad.buttons |= B,
+            "X" => pad.buttons |= X,
+            "Y" => pad.buttons |= Y,
+            "LB" => pad.buttons |= LEFT_SHOULDER,
+            "RB" => pad.buttons |= RIGHT_SHOULDER,
+            "LS" => pad.buttons |= LEFT_STICK,
+            "RS" => pad.buttons |= RIGHT_STICK,
+            "UP" => pad.buttons |= UP,
+            "DOWN" => pad.buttons |= DOWN,
+            "LEFT" => pad.buttons |= LEFT,
+            "RIGHT" => pad.buttons |= RIGHT,
+            "MENU" | "START" => pad.buttons |= MENU,
+            "VIEW" | "BACK" => pad.buttons |= VIEW,
+            "LT" => pad.left_trigger = full.abs(),
+            "RT" => pad.right_trigger = full.abs(),
+            "LX" => pad.left_x = value.unwrap_or(0.0),
+            "LY" => pad.left_y = value.unwrap_or(0.0),
+            "RX" => pad.right_x = value.unwrap_or(0.0),
+            "RY" => pad.right_y = value.unwrap_or(0.0),
+            _ => {}
+        }
+    }
+    pad
+}
+
 /// Whether the title sees one pad that is always there, fed by the keyboard
 /// and by every host pad (on by default; `VICTORY_ONE_PAD=0` shows each host
 /// pad as a device of its own, and the stand-in only while there is none).
@@ -434,6 +494,14 @@ impl Hub {
             let mut source = lock(&self.source);
             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             (pads, source.keys())
+        };
+        #[cfg(feature = "diagnostics")]
+        let pads = {
+            let mut pads = pads;
+            if let Some(live) = live_pad() {
+                pads[0] = Some(pads[0].map_or(live, |p| merged(p, live)));
+            }
+            pads
         };
         let events = self.state().poll(&self.devices, self.one_pad, pads, keys);
         self.deliver(events);
