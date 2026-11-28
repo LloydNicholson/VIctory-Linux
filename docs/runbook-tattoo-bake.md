@@ -39,9 +39,12 @@ speckles (cashier at the counter), or smooth, low-detail, shiny skin.
     thread-local and refreshes run on the submitting threads. `VICTORY_BAKE_WAITS=0` turns it off. The
     bake log line gained `refreshes_waited_for_bakes`.
   - `8b68e0da` Fix 2: **failed**, reverted by `ed0a37fe`.
+  - `70827fd3` (on `claude/tattoo-ops-listing`, made from this branch's tip in the worktree
+    `.claude/worktrees/tattoo-bake-runbook-9e7cb9`): the ops listing fix above. Diagnostics only.
+    `claude/tattoo-styles-display-290d4d` can fast-forward to it.
 - **The exe the launcher runs** is `~/Apps/victory-linux/target/x86_64-pc-windows-msvc/diag/victory.exe`.
-  Rebuilt 2026-11-28 05:49 with fix 1 only (checked: FLIPS 0, WAITS 1; `.so` 9,896 bytes).
-  That build has not been played yet. **Check it before trusting it:**
+  Rebuilt 2026-11-28 05:53 from `70827fd3` (fix 1 + ops listing fix; checked: FLIPS 0, WAITS 1;
+  `.so` 9,896 bytes, unchanged). That build has not been played yet. **Check it before trusting it:**
   `strings <exe> | grep -c VICTORY_BAKE_FLIPS` must print `0` and
   `strings <exe> | grep -c VICTORY_BAKE_WAITS` must print `1`. If FLIPS is `1`, rebuild (see Build).
 - **Best result so far (fix 1 alone, clips 054040/054119):** Outline and Colored **correct**. Shaded is
@@ -67,7 +70,10 @@ speckles (cashier at the counter), or smooth, low-detail, shiny skin.
      user couldn't change style in time. Better: pick Shaded first, then press Meta+F8 and switch
      Shaded -> Outline -> Shaded. Or raise the frame count.
    - The ops listing of the bake frame came out nearly empty (`frame-1935-ops.txt`, 5 lines).
-     Find out why before relying on it.
+     **Fixed** (`70827fd3`, branch `claude/tattoo-ops-listing`): lines of two frames interleave while
+     one is presented, and `capture::op` made the file again (`File::create`, truncating) at every
+     switch, so only the last stretch survived. It now truncates only the first time a frame is seen and
+     appends after. Earlier dumps' small listings (1928-30, 1935, 1938) are truncated, not quiet frames.
    - Then look at the bake draw's heap slots: are they `null`, a stand-in, or the right texture?
      Branch `diag/hdr-nan-capture` has `VICTORY_PICK_STORY`, which logs the heap slots a program's
      material record names.
