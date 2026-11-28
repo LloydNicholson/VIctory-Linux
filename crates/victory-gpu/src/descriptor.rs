@@ -1478,8 +1478,19 @@ pub(crate) fn slots_naming(resource: usize, start: u64, len: u64) -> Vec<String>
                 }
                 _ => continue,
             };
-            let shows = heap.host.get().and_then(|h| h.as_ref()).and_then(|h| h.slot_shows(index, handle));
-            out.push(format!("heap {at:#x} slot {index}: {what}; host slot shows it: {shows:?}"));
+            let host = heap.host.get().and_then(|h| h.as_ref());
+            let shows = host.and_then(|h| h.slot_shows(index, handle));
+            // Which host texture the slot reads, against the title
+            // texture's host copy now.
+            let viewed = host.map_or(0, |h| h.slot_resource(index));
+            let current = {
+                use windows::core::Interface;
+                crate::resource::host_copy(resource as This).map_or(0, |c| c.texture.as_raw() as usize)
+            };
+            out.push(format!(
+                "heap {at:#x} slot {index}: {what}; host slot shows it: {shows:?}; host resource {viewed:#x} {} (host copy {current:#x})",
+                if viewed == current { "= host copy" } else { "OTHER THAN THE HOST COPY" }
+            ));
             if out.len() >= 64 {
                 return out;
             }

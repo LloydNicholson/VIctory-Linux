@@ -2152,6 +2152,17 @@ impl HostHeap {
     /// has at `handle` now. Its host texture then exists (a slot keeps what
     /// it views), so bringing that texture up to date takes no memory of
     /// the card.
+    /// The host resource slot `index` views now (diagnostics), as a raw
+    /// pointer; 0: none.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn slot_resource(&self, index: u32) -> usize {
+        use windows::core::Interface;
+        self.kept
+            .get(index as usize)
+            .and_then(|k| k.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.as_raw() as usize))
+            .unwrap_or(0)
+    }
+
     /// Whether slot `index` shows the record at `handle` now (diagnostics:
     /// a slot written with a new view may go on showing the old one,
     /// `VICTORY_KEEP_SHOWN`). `None`: no such slot.
