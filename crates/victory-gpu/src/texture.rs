@@ -79,6 +79,14 @@ pub(crate) struct Staging {
     /// How many bytes of the texture's memory were mapped when a list last
     /// recorded an upload of it ([`fill_unlocked`]; 0: not asked).
     expected: std::sync::atomic::AtomicU64,
+    /// A list recorded its upload for a draw of the title's decoration bake
+    /// (`BAKING`): its next refresh waits for title memory that is being
+    /// remapped even with [`no_wait`], which would leave the texture for
+    /// "a frame later". The bake reads it once and keeps what it baked: a
+    /// tattoo picked in the shop baked as nothing or as another texture's
+    /// bytes (block noise over the torso), faces specked (2026-11-28).
+    /// `VICTORY_BAKE_WAITS=0`: not, as before.
+    bake: std::sync::atomic::AtomicBool,
     /// Levels on demand (`crate::tiles`): the texture's host copy was made
     /// without memory of its own when the staging buffer was made.
     on_demand: bool,
@@ -370,6 +378,17 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
 /// is remapping may show a frame later. A staging buffer that holds nothing
 /// yet is filled with what is there all the same ([`fill_unlocked`]): a list
 /// has recorded the upload from it by then.
+/// Whether uploads recorded for a bake wait at their refresh
+/// ([`Staging::bake`]; `VICTORY_BAKE_WAITS=0`: not).
+fn bake_waits() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_WAITS").is_none_or(|v| v != "0"))
+}
+
+/// Refreshes of textures uploaded for a bake that waited for title memory
+/// although [`no_wait`] is on, since the start.
+pub(crate) static BAKE_WAITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn no_wait() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_NO_WAIT").is_some_and(|v| v == "1"))
@@ -765,6 +784,9 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     if picking.is_none() {
         // A draw samples it through a table: kept and checked from here on.
         staging.once.store(false, Relaxed);
+    }
+    if BAKING.get() && bake_waits() {
+        staging.bake.store(true, Relaxed);
     }
     staging.used.store(crate::host::moment(), Relaxed);
     // Levels on demand: a view of the texture now starts at another
@@ -1360,7 +1382,13 @@ impl Staging {
         // stays mapped (see `crate::watch::title_memory_reading`; without
         // it a page went between the asking and the read in runs 71 and
         // 74).
-        let _mapped = if no_wait() {
+        // (Taken here: a refresh that returns early above leaves it for
+        // the next one.)
+        let for_bake = self.bake.swap(false, std::sync::atomic::Ordering::Relaxed);
+        if for_bake {
+            BAKE_WAITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let _mapped = if no_wait() && !for_bake {
             // Not waited for: while the runtime remaps title memory the
             // texture is read through the kernel instead, whole or not at
             // all (`no_wait`).
@@ -1992,6 +2020,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         uploaded: std::sync::atomic::AtomicBool::new(false),
         used: std::sync::atomic::AtomicU64::new(crate::host::moment()),
         expected: std::sync::atomic::AtomicU64::new(0),
+        bake: std::sync::atomic::AtomicBool::new(false),
         on_demand,
         detiled: std::sync::atomic::AtomicU32::new(0),
         judged: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
