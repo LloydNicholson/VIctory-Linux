@@ -122,6 +122,67 @@ The user allowed stopping and starting the game at will. Claude drives it itself
   shots; at the counter, hold LT and confirm "TATTOOS & PIERCINGS (Y)" before pressing Y. Wait ~15 s for the menu
   before pressing Down, or presses get lost.
 
+## WHERE IT STANDS (2026-11-28 09:45, stopped here; read this first)
+
+**Branch** `claude/tattoo-ops-listing` (worktree `.claude/worktrees/tattoo-bake-runbook-9e7cb9`), **not pushed**
+(push to origin AND forgejo). The launcher exe (`target/.../diag/victory.exe`) is built from its tip (`beead0da`):
+**behaviour = before this session's upload changes**, plus diagnostics that only act with `VICTORY_LOG_BAKES=1` /
+other opt-in switches. Last check of that exact build was cut short (not yet verified in a run).
+
+### Proven
+- Pipeline per bake: `PS_BakeDecorations` (pixel `c0a7fe77b1862e10`) into 2048 f27/f28 targets -> compute BC3
+  compression (`95988cc1e16f1d89`) into a 512x512 R32G32B32A32_UINT scratch -> CopyTextureRegion, level by level,
+  into a 2048x2048 BC3 **atlas** (12 levels). Atlas objects are made fresh or reused per bake; addresses are reused.
+- The player's skin draw is `indirect kind 10 [mesh 5bd95fdec765c0d6, pixel 398971d1222d8f95]` (found with the
+  8-bit texel trace). It reads the atlas through ~13 view-heap slots that view the **atlas object itself** (format
+  78), bindless (`Srv s3+0`), and the host slots point at the atlas's current host copy.
+- In-list snapshots (`snap-*`, taken in the bake's own list right after the level-0 copy) show the atlas **equal to
+  the compressed source, with the right art**, in almost every bake. So bake -> compress -> copy works.
+
+### The failures seen (they vary run to run; several can appear in one run)
+1. **Atlas overwritten after its copy** with other textures' bytes (normal maps, terrain) -> block noise. Same host
+   texture object, no write by any instrumented path (inline/prelude/pre-copy uploads, zeros, prefill), **no pool
+   piece overlap** (pool overlap check logged 0). Writer still unknown.
+2. **Late inline upload** (proven by log): another thread's list uploads the new atlas from title memory after the
+   bake's copy was submitted. Fix written (`VICTORY_FIRST_UPLOAD_PRELUDE=1` + `VICTORY_PRELUDE_SKIP=1`), but see 5.
+3. **Empty bake** (compressed source black) in one run with the speed-ups off -> bare skin.
+4. **Stand-in in the slot** (`VICTORY_KEEP_SHOWN=2`): with KEEP_SHOWN=0 the noise turns into bare skin, so
+   keep-shown only decides what a not-ready slot shows; it is not the root cause.
+5. **Bare + shiny skin everywhere**: appeared only after the submission-time upload skip existed (on by default for
+   a while). Likely a regression of mine (a texture the title copies only some levels into, e.g. streamed mips, lost
+   the upload its other levels needed). The skip is now **opt-in** (`VICTORY_PRELUDE_SKIP=1`). Not yet verified that
+   shiny is gone with defaults: **first thing to check next time**.
+
+### Ruled out
+- Placed views over atlas memory (none in BC3); stale host slots (all slots = current host copy); pool reuse
+  (overlap check 0); first-upload-prelude causing crashes (the title crashes at `+0x2215c35` / `+0x23cf683` came from
+  runs with `VICTORY_SLOT_CHECK=1`, one with the fix off: **don't use VICTORY_SLOT_CHECK**).
+
+### Next steps
+1. Run `play-tattoo-auto.conf` (defaults + bake log) twice: confirm no shiny mode; note which failures remain.
+2. Failure 1 (unknown writer): find WHEN the atlas changes. Idea: each present, read back a small level (e.g. level 6,
+   1 KB) of the recent atlases and log the first frame its hash differs from the snapshot; then look at what ran in
+   that frame (go-trigger listing). Candidates not instrumented yet: alias/"Through" copies, twin copies, resolves,
+   texback, raw-twin UAV views.
+3. Failure 2: make the skip safe: leave an upload out only when the earlier copy wrote **every** level of the
+   texture (track levels per resource in `copied_into`), then turn it on by default again.
+4. Failure 3: the original bake-before-art problem (fix 1 `12e70727` covers NO_WAIT=1 only).
+
+### Tools (all in `~/.local/share/victory-proton/`)
+- `tools/tattoo-route.sh`: launch-to-counter in ~90 s (polls the log; walk ends by the counter; check `shots/r5.jpg`,
+  then steer with `tools/pad.sh`. If LT says "TATTOO ARTIST", step left: `pad.sh hold "LX=-1 LY=0.4" 1.0`,
+  `hold "RX=-1" 0.35`, `hold "LY=0.7" 0.7`). **Never walk behind the counter** (wanted level); avoid bumping NPCs
+  (fights).
+- `tools/tattoo-menu.sh`: LT+Y, Torso, Back, Right Arm Standard (Man's Ruin Outline -> Colored -> Shaded), shots
+  t1-t4 + atlas dump after each -> `/mnt/gen3-nvme/victory-capture/tattoo-bake/shots/menu.jpg`.
+- In `tattoo-bake/`: `bakes.txt` (bakes, `copy` lines with level, `write` lines = writes into atlases, `atlas frame`
+  lines with slots and pool piece), `snap-*` (in-list after-copy, colour + `-alpha`), `atlas-*` (on demand, touch
+  `tattoo-bake/atlas`), `bake-*`.
+- Configs: `play-tattoo-auto.conf` (defaults + bake log + live pad), `-fix1` (FIRST_UPLOAD_PRELUDE=1), `-safe`
+  (KEEP_SHOWN=0 NO_WAIT=0 PORT_DESCRIPTORS=0), `-nopool`, `-trace` (8-bit texel trace; one run lost the device),
+  `-slots`, `-vkdebug` (Vulkan validation: playable at ~9 fps, only driver noise seen).
+
+
 ## The decoration pipeline and what breaks (07:00-08:10, automated runs)
 
 **Pipeline, per bake** (one frame, one list; frame listing 5198, run of 06:40):
