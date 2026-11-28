@@ -229,8 +229,10 @@ thread_local! {
     static BAKE_FIRST: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Slots of bake draws put ahead of the queue since the start.
+/// Slots of bake draws put ahead of the queue since the start, and those
+/// queued by the bake itself (not made, not queued).
 pub(crate) static BAKE_FIRST_SERVED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BAKE_SLOTS_QUEUED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a bake draw's own slots are served first
 /// (`VICTORY_BAKE_SLOTS_FIRST=0`: not).
@@ -2303,6 +2305,14 @@ impl State {
         // (`VICTORY_BAKE_SLOTS_FIRST=0`: not): they waited behind thousands of
         // others while bake after bake drew nothing (the shop's tattoos bare).
         let first_slots = if bake && bake_slots_first() { self.bake_slots(heap) } else { Vec::new() };
+        // Not yet in the queue and not made: queued now.
+        for &i in &first_slots {
+            if let Some(handle) = heap.handle(i)
+                && host.queue_for_bake(i, handle, frame)
+            {
+                BAKE_SLOTS_QUEUED.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         let waiting = !first_slots.is_empty() && first_slots.iter().any(|&i| host.texture_slot_queued(i));
         if bake && !first && bake_exact() && !waiting {
             let (writes, noted) = host.texture_news();
@@ -2322,6 +2332,7 @@ impl State {
                 uploaded_so_far = HEAP_TEXTURES.load(Ordering::Relaxed),
                 refreshes_waited_for_bakes = crate::texture::BAKE_WAITED.load(Ordering::Relaxed),
                 bake_slots_put_first = BAKE_FIRST_SERVED.load(Ordering::Relaxed),
+                bake_slots_queued = BAKE_SLOTS_QUEUED.load(Ordering::Relaxed),
                 "a draw of the title's decoration bake: textures picked by index are uploaded first (VICTORY_BAKE_TEXTURES_MS=0: not)"
             );
         }

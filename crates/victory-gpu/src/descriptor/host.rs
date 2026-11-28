@@ -1956,6 +1956,22 @@ impl HostHeap {
         self.textures.lock().unwrap_or_else(|e| e.into_inner()).slots.contains_key(&index)
     }
 
+    /// A bake draw reads title slot `index` (record at `handle`): if its
+    /// host slot was not made from that record and the queue does not hold
+    /// it (written this frame, or found among records copied as bytes later),
+    /// it is queued now, due at once.
+    pub(crate) fn queue_for_bake(&self, index: u32, handle: u64, frame: u64) -> bool {
+        if self.texture_slot_made_from(index, handle) {
+            return false;
+        }
+        let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
+        if textures.slots.contains_key(&index) {
+            return false;
+        }
+        textures.written(index, frame, 0, false);
+        true
+    }
+
     /// The queue entry (slot, write) of each of `slots` that waits, due or
     /// not: what a bake draw reads, served ahead of the rest.
     pub(crate) fn texture_slots_waiting_of(&self, slots: &[u32]) -> Vec<(u32, u64)> {
