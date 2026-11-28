@@ -1542,6 +1542,19 @@ pub(crate) fn title_fills(this: This) -> bool {
     !this.is_null() && fills(&resource(this).desc)
 }
 
+/// The title's description of resource `this`, for a log line.
+#[cfg(windows)]
+pub(crate) fn describe(this: This) -> String {
+    if this.is_null() {
+        return String::new();
+    }
+    let d = &resource(this).desc;
+    format!(
+        "{}x{}x{} levels {} format {} flags {:#x}",
+        d.width, d.height, d.depth_or_array_size, d.mip_levels, d.format, d.flags
+    )
+}
+
 /// Whether `this` is a texture whose host copy is not made yet (and may
 /// still be): a descriptor slot written with a view of it waits
 /// (`crate::descriptor::make_waiting`).
