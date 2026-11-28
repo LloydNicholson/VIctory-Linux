@@ -175,6 +175,12 @@ pub const FFX_SCALE: Site = Site {
     ],
 };
 
+/// The title's is-Series-S check (cached `XSystemGetDeviceType() == 6`).
+pub const IS_SERIES_S: usize = 0x75140;
+
+/// The title's model tier (1 Series S, 2 Series X), from [`IS_SERIES_S`].
+pub const TIER: usize = 0x501ad20;
+
 /// The upscaler picker, +0x7e93f0, to its first `ret`.
 pub const PICKER: Site = Site {
     at: 0x7e93f0,
@@ -312,6 +318,40 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     }
     if let Some(kind) = asked_upscaler() {
         asked.push((&PICKER, picker_code(kind), format!("returns {kind}")));
+    }
+    // Diagnostic: `VICTORY_SERIES_S_AT=<offset>,...` makes the title's
+    // calls of its is-Series-S check (+0x75140) at those offsets answer
+    // yes (`mov al, 1`; a tail jump also returns), and
+    // `VICTORY_TIER1_AT=<offset>,...` its calls of the model tier (+0x501ad20:
+    // 1 Series S, 2 Series X) answer 1, to find which of them picks a
+    // behaviour.
+    let forced: Vec<(Site, Vec<u8>)> = [("VICTORY_SERIES_S_AT", IS_SERIES_S, [0xb0, 0x01, 0x90, 0x90, 0x90]), ("VICTORY_TIER1_AT", TIER, [0xb8, 0x01, 0x00, 0x00, 0x00])]
+        .into_iter()
+        .flat_map(|(var, target, yes)| {
+            let list = std::env::var(var).unwrap_or_default();
+            list.split(',')
+                .filter_map(|s| usize::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok())
+                .filter_map(|at| {
+                    // SAFETY: the caller's promise; read only inside the image.
+                    let there = (at + 5 <= size).then(|| unsafe { std::slice::from_raw_parts((base + at) as *const u8, 5) })?;
+                    let to = (at + 5) as i64 + i64::from(i32::from_le_bytes(there[1..5].try_into().ok()?));
+                    if !matches!(there[0], 0xe8 | 0xe9) || to != target as i64 {
+                        eprintln!("VIctory: {var}: {at:#x} is not a call of +{target:#x}");
+                        return None;
+                    }
+                    let mut code = yes.to_vec();
+                    if there[0] == 0xe9 {
+                        // A tail jump: answer and return.
+                        code = if target == TIER { return None } else { vec![0xb0, 0x01, 0xc3, 0xcc, 0xcc] };
+                    }
+                    let bytes: &'static [u8] = Box::leak(there.to_vec().into_boxed_slice());
+                    Some((Site { at, what: "a console check answered as on Series S", bytes }, code))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (site, code) in &forced {
+        asked.push((site, code.clone(), "Series S".to_owned()));
     }
     for (site, code, value) in asked {
         // SAFETY: the caller's promise.

@@ -395,6 +395,50 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
             first_points_at = format_args!("{first:x?}"),
             "a pipeline creation method that is not implemented: the title goes without this pipeline"
         );
+        // `VICTORY_PIPELINE_PEEK=1`: what each word of the first calls'
+        // descriptions points at (its first bytes, and the readable names in
+        // up to 64 KiB of it), to write the method from.
+        #[cfg(windows)]
+        if calls <= 3 && std::env::var_os("VICTORY_PIPELINE_PEEK").is_some_and(|v| v == "1") {
+            for (i, &word) in description.iter().flatten().enumerate() {
+                if word < 0x10000 || word >> 48 != 0 {
+                    continue;
+                }
+                let mut head = [0u8; 64];
+                if !crate::host::read_into(word as *const u8, &mut head) {
+                    continue;
+                }
+                let mut names = Vec::new();
+                let mut bytes = vec![0u8; 64 << 10];
+                let mut n = bytes.len();
+                while n >= 4096 && !crate::host::read_into(word as *const u8, &mut bytes[..n]) {
+                    n /= 2;
+                }
+                if n >= 4096 {
+                    let mut run = String::new();
+                    for &b in &bytes[..n] {
+                        if b.is_ascii_graphic() || b == b' ' {
+                            run.push(b as char);
+                        } else {
+                            if run.len() >= 6 && names.len() < 24 {
+                                names.push(std::mem::take(&mut run));
+                            }
+                            run.clear();
+                        }
+                    }
+                }
+                tracing::warn!(
+                    slot = format_args!("{:#x}", SLOT),
+                    calls,
+                    word = i,
+                    at = format_args!("{word:#x}"),
+                    head = format_args!("{head:02x?}"),
+                    readable = n,
+                    ?names,
+                    "a pipeline description's word points at"
+                );
+            }
+        }
     }
     E_NOTIMPL
 }
