@@ -681,6 +681,9 @@ pub(crate) fn dump_atlases(frame: u64) {
         let now = crate::resource::host_copy(*resource as crate::object::This);
         let same = now.as_ref().is_some_and(|n| std::sync::Arc::ptr_eq(n, copy));
         if let Some(f) = log.as_mut() {
+            use windows::core::Interface;
+            let raw = now.as_ref().unwrap_or(copy).texture.as_raw() as usize;
+            let _ = writeln!(f, "atlas frame {frame} {i} {resource:#x} host texture {raw:#x} pool piece {:?}", crate::pool::piece_of(raw));
             let _ = writeln!(
                 f,
                 "atlas frame {frame} {i} {resource:#x} host copy {} host_written {}",

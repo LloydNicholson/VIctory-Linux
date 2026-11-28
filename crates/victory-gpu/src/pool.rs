@@ -460,6 +460,8 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
         let left = (*this.cast::<Reclaim>()).references.fetch_sub(1, Ordering::AcqRel) - 1;
         if left == 0 {
             let gone = Box::from_raw(this.cast::<Reclaim>());
+            #[cfg(feature = "diagnostics")]
+            live_pieces().retain(|p| !(p.0 == gone.piece.block && p.1 == gone.piece.start));
             HELD.fetch_sub(gone.piece.len, Ordering::Relaxed);
             lock(&TEXTURES).give(gone.piece, now());
         }
@@ -695,6 +697,30 @@ pub(crate) unsafe fn texture(
     let result = unsafe { device.CreatePlacedResource(&heap, piece.start, &d, state, None, &mut made) };
     match (result, made) {
         (Ok(()), Some(made)) => {
+            #[cfg(feature = "diagnostics")]
+            {
+                // A new piece over a live one: its uploads write the other
+                // texture's memory (a decoration atlas was found holding
+                // other textures' bytes after its copy, with no write of
+                // ours into it).
+                let raw = made.as_raw() as usize;
+                let mut live = live_pieces();
+                for &(block, start, len, other) in live.iter() {
+                    if block == piece.block && start < piece.start + piece.len && piece.start < start + len {
+                        let n = OVERLAPS.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n <= 32 || n.is_power_of_two() {
+                            tracing::warn!(
+                                n,
+                                block,
+                                new = format!("{raw:#x} {:#x}+{:#x}", piece.start, piece.len),
+                                live = format!("{other:#x} {start:#x}+{len:#x}"),
+                                "pool: a new texture's piece overlaps a live one"
+                            );
+                        }
+                    }
+                }
+                live.push((piece.block, piece.start, piece.len, raw));
+            }
             HELD.fetch_add(piece.len, Ordering::Relaxed);
             give_back_with(&made, piece);
             made_now(&made);
@@ -936,4 +962,24 @@ mod tests {
             assert!(host.device.GetDeviceRemovedReason().is_ok());
         }
     }
+}
+
+/// Live pieces of pooled textures (diagnostics): block, start, length, the
+/// texture.
+#[cfg(feature = "diagnostics")]
+static LIVE: Mutex<Vec<(usize, u64, u64, usize)>> = Mutex::new(Vec::new());
+
+#[cfg(feature = "diagnostics")]
+fn live_pieces() -> std::sync::MutexGuard<'static, Vec<(usize, u64, u64, usize)>> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// New pieces found over live ones since the start (diagnostics).
+#[cfg(feature = "diagnostics")]
+pub(crate) static OVERLAPS: AtomicU64 = AtomicU64::new(0);
+
+/// The live piece of pooled texture `raw` (diagnostics): block, start, length.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn piece_of(raw: usize) -> Option<(usize, u64, u64)> {
+    live_pieces().iter().find(|p| p.3 == raw).map(|p| (p.0, p.1, p.2))
 }
