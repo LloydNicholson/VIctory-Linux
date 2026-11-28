@@ -522,12 +522,13 @@ pub(crate) fn bake_copy(list: usize, dst: usize, level: Option<u32>, src: usize,
             d.Width, d.Height, d.Format.0, d.MipLevels
         );
     }
-    {
+    if let Some(copy) = crate::resource::host_copy(dst as crate::object::This) {
         let mut recent = RECENT_ATLASES.lock().unwrap_or_else(|e| e.into_inner());
-        if !recent.iter().any(|&(r, _)| r == dst)
-            && let Some(copy) = crate::resource::host_copy(dst as crate::object::This)
-        {
-            if recent.len() >= 8 {
+        // The newest object at an address (atlases are released and their
+        // addresses used again).
+        recent.retain(|(r, c)| *r != dst || std::sync::Arc::ptr_eq(c, &copy));
+        if !recent.iter().any(|(r, _)| *r == dst) {
+            if recent.len() >= 4 {
                 recent.remove(0);
             }
             recent.push((dst, copy));
@@ -582,6 +583,40 @@ pub(crate) fn dump_atlases(frame: u64) {
         let d = unsafe { texture.GetDesc() };
         let state = now.as_ref().unwrap_or(copy).state.load(std::sync::atomic::Ordering::Relaxed);
         dump_one_as(host, texture, state, "atlas", frame, i, *resource as crate::object::This, &d);
+        // Views the title placed in the atlas's memory: textures of their
+        // own on the host, which the bake's copy never wrote.
+        let Some((at, desc)) = crate::resource::texture_memory(*resource as crate::object::This) else { continue };
+        // SAFETY: 56 bytes in the description's layout.
+        let words = unsafe { std::ptr::from_ref(&desc).cast::<[u32; 14]>().read_unaligned() };
+        let bytes = crate::resource::placed_bytes(&words).unwrap_or(0);
+        let placed = crate::resource::placed_textures_in(at as u64, bytes.max(1));
+        if let Some(f) = log.as_mut() {
+            let _ = writeln!(f, "atlas frame {frame} {i} {resource:#x} memory {:#x}+{bytes:#x}: {} placed views there", at as u64, placed.len());
+        }
+        for (j, (view_at, view)) in placed.iter().enumerate() {
+            let vcopy = crate::resource::host_copy(*view);
+            if let Some(f) = log.as_mut() {
+                let vd = vcopy.as_ref().map(|c| {
+                    // SAFETY: a live resource.
+                    let d = unsafe { c.texture.GetDesc() };
+                    (d.Width, d.Height, d.MipLevels, d.Format.0)
+                });
+                let _ = writeln!(
+                    f,
+                    "  placed view {view:?} at +{:#x}: {:?} host copy {} host_written {}",
+                    view_at - at as u64,
+                    vd,
+                    if vcopy.is_some() { "yes" } else { "none" },
+                    crate::texture::host_wrote(*view as usize)
+                );
+            }
+            if let Some(vcopy) = vcopy {
+                // SAFETY: a live resource.
+                let vd = unsafe { vcopy.texture.GetDesc() };
+                let vstate = vcopy.state.load(std::sync::atomic::Ordering::Relaxed);
+                dump_one_as(host, &vcopy.texture, vstate, "placed", frame, i * 10 + j, *view, &vd);
+            }
+        }
     }
 }
 

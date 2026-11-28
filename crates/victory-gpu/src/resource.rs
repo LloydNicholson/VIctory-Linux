@@ -2994,6 +2994,17 @@ pub(crate) extern "system" fn create_at_address(
 static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 14]), usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// The resources [`texture_at`] made for views placed in title memory from
+/// `start` for `len` bytes: the view's address and its resource (diagnostics:
+/// a placed view of a texture the host copied into has a host copy of its own).
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn placed_textures_in(start: u64, len: u64) -> Vec<(u64, This)> {
+    let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+    map.range((start, [0u32; 14])..(start.saturating_add(len), [0u32; 14]))
+        .map(|(&(at, _), &r)| (at, r as This))
+        .collect()
+}
+
 /// The placed textures asked for with filler words set, as asked
 /// (address and description): for [`PLACED_TWINS`].
 #[cfg(windows)]
