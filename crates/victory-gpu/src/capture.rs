@@ -42,7 +42,14 @@ fn triggered(n: u64) -> bool {
         }
     }
     let start = START.load(Relaxed);
-    start != u64::MAX && n >= start && n < start + *COUNT.get().unwrap_or(&3)
+    let count = *COUNT.get().unwrap_or(&3);
+    // Past its frames the trigger is armed again: another `go` lists more
+    // (one style of a shop item, then another, in one run).
+    if start != u64::MAX && n >= start + count {
+        let _ = START.compare_exchange(start, u64::MAX, Relaxed, Relaxed);
+        return false;
+    }
+    start != u64::MAX && n >= start && n < start + count
 }
 
 /// Frames listed in `VICTORY_CAPTURE_FRAMES` (comma-separated): saved
