@@ -1144,6 +1144,14 @@ extern "system" fn copy_texture_region(
         to_location.resource = to.as_raw().cast_const().cast();
         let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
         #[cfg(feature = "diagnostics")]
+        crate::capture::bake_copy(
+            std::ptr::from_ref(list) as usize,
+            dst.resource as usize,
+            (dst.kind != FOOTPRINT).then_some(dst.footprint.offset as u32),
+            src.resource as usize,
+            to,
+        );
+        #[cfg(feature = "diagnostics")]
         {
             let text = || {
                 // SAFETY: a live texture; the box is the title's or null.

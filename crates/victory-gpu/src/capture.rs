@@ -499,6 +499,37 @@ pub(crate) fn bake_draw(list: usize, text: String, targets: &[usize]) {
     }
 }
 
+/// With [`bakes_on`]: a copy into a block-compressed texture (the
+/// decoration atlas the bake's result is copied into, level by level) goes
+/// to `bakes.txt`, and the texture is saved at the frame's present (level 0).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn bake_copy(list: usize, dst: usize, level: Option<u32>, src: usize, texture: &ID3D12Resource) {
+    use std::io::Write;
+    if !bakes_on() {
+        return;
+    }
+    // SAFETY: a live resource.
+    let d = unsafe { texture.GetDesc() };
+    if bc_block_bytes(d.Format.0 as u32).is_none() || d.Width < 1024 {
+        return;
+    }
+    let Some(folder) = folder() else { return };
+    let frame = crate::queue::presented() + 1;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("bakes.txt")) {
+        let _ = writeln!(
+            f,
+            "copy frame {frame} list {list:#x} to {dst:#x} {}x{} f{} levels {} level {level:?} from {src:#x}",
+            d.Width, d.Height, d.Format.0, d.MipLevels
+        );
+    }
+    let mut waiting = BAKE_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
+    if !waiting.iter().any(|&(r, _)| r == dst)
+        && let Some(copy) = crate::resource::host_copy(dst as crate::object::This)
+    {
+        waiting.push((dst, copy));
+    }
+}
+
 /// Whether bake targets wait to be saved at this present.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn bake_targets_waiting() -> bool {
@@ -622,6 +653,17 @@ fn dump_one_as(
             return;
         }
         let pitch = f.RowPitch as usize;
+        // Block-compressed (BC1 to BC3): a row of the footprint is a row of
+        // 4x4 blocks; its colour blocks are decoded (the title's decoration
+        // atlas is BC3).
+        if let Some(block) = bc_block_bytes(f.Format.0 as u32) {
+            let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * (f.Height as usize).div_ceil(4));
+            let rgba = bc_to_rgba(block, f.Width as usize, f.Height as usize, pitch, rows);
+            let name = format!("{prefix}-{frame}-{i:02}-{resource:?}-{}x{}-f{}", d.Width, d.Height, d.Format.0);
+            save_as(&name, f.Width, f.Height, f.Width as usize * 4, false, &rgba);
+            buffer.Unmap(0, None);
+            return;
+        }
         let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * f.Height as usize);
         // A 24-bit depth plane comes back as 32-bit words: which depth values
         // (low 24 bits) and which top bytes it holds, the most common first.
@@ -654,6 +696,57 @@ fn dump_one_as(
         }
         buffer.Unmap(0, None);
     }
+}
+
+/// Bytes of a 4x4 block of BC1 (8), BC2 and BC3 (16); `None` for other formats.
+fn bc_block_bytes(format: u32) -> Option<usize> {
+    match format {
+        70..=72 => Some(8),
+        73..=78 => Some(16),
+        _ => None,
+    }
+}
+
+/// The colour of BC1-BC3 blocks as RGBA (alpha left opaque): the colour
+/// block is the whole BC1 block, the last 8 bytes of a BC2 or BC3 one.
+fn bc_to_rgba(block: usize, w: usize, h: usize, pitch: usize, rows: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    let rgb = |c: u16| {
+        let (r, g, b) = (u32::from(c >> 11), u32::from((c >> 5) & 63), u32::from(c & 31));
+        [(r * 255 / 31) as u8, (g * 255 / 63) as u8, (b * 255 / 31) as u8]
+    };
+    for by in 0..h.div_ceil(4) {
+        for bx in 0..w.div_ceil(4) {
+            let at = by * pitch + bx * block + block - 8;
+            let Some(b) = rows.get(at..at + 8) else { continue };
+            let (c0, c1) = (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]));
+            let (p0, p1) = (rgb(c0), rgb(c1));
+            let mix = |a: u8, b: u8, wa: u32, wb: u32| ((u32::from(a) * wa + u32::from(b) * wb) / (wa + wb)) as u8;
+            let four = block == 16 || c0 > c1;
+            let palette = [
+                p0,
+                p1,
+                if four {
+                    [mix(p0[0], p1[0], 2, 1), mix(p0[1], p1[1], 2, 1), mix(p0[2], p1[2], 2, 1)]
+                } else {
+                    [mix(p0[0], p1[0], 1, 1), mix(p0[1], p1[1], 1, 1), mix(p0[2], p1[2], 1, 1)]
+                },
+                if four { [mix(p0[0], p1[0], 1, 2), mix(p0[1], p1[1], 1, 2), mix(p0[2], p1[2], 1, 2)] } else { [0, 0, 0] },
+            ];
+            let bits = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+            for py in 0..4 {
+                for px in 0..4 {
+                    let (x, y) = (bx * 4 + px, by * 4 + py);
+                    if x >= w || y >= h {
+                        continue;
+                    }
+                    let c = palette[((bits >> (2 * (py * 4 + px))) & 3) as usize];
+                    out[(y * w + x) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Logs which values a stencil plane read back by [`read_back_of`] holds
