@@ -122,7 +122,55 @@ The user allowed stopping and starting the game at will. Claude drives it itself
   shots; at the counter, hold LT and confirm "TATTOOS & PIERCINGS (Y)" before pressing Y. Wait ~15 s for the menu
   before pressing Down, or presses get lost.
 
-## WHERE IT STANDS (2026-11-28 09:45, stopped here; read this first)
+## WHERE IT STANDS (2026-11-28 13:00; read this first)
+
+**Fixed in tests.** Branch `claude/tattoo-ops-listing`, tip `3e626da4`, **not pushed** (push to origin AND forgejo).
+The launcher exe (`target/x86_64-pc-windows-msvc/diag/victory.exe`) is built from that tip. Shop visits (Torso
+Winged Tiger, Back Battle Royale, Right Arm Man's Ruin Colored + Shaded) came out right in **3 of 3 runs** with
+the tip: two with the bake log, one with `play-tattoo-plain.conf` (no bake log, closest to normal play). Before the
+last fix, the first bake after the menu opened came out bare in about one run in three, also with the bake log on.
+
+Three causes, each with a fix on by default (switch in brackets turns it off):
+1. **Late upload of the atlas from title memory** (another thread's list, submitted after the bake's copy):
+   first uploads go in the list's prelude, and one is left out at submission if lists submitted earlier copied
+   into every level of the texture (`0ba98f0d`; `VICTORY_FIRST_UPLOAD_PRELUDE=0`, `VICTORY_PRELUDE_SKIP=0`).
+   Narrowed to first uploads of wholly copied textures, which fixed the "bare and shiny skin" regression.
+2. **Art slots waiting behind thousands of queued textures**: the bake draw's slots (words of its small table
+   buffers that name texture views) are queued at the bake and served first by the pass before it
+   (`62aed8aa`, `00b347b0`, `01469328`; `VICTORY_BAKE_SLOTS_FIRST=0`).
+3. **Art upload in a list submitted after the bake's** (`3e626da4`; `VICTORY_BAKE_RECHECK=1` restores the old
+   behaviour): the pass skipped an art slot as "rechecked, unchanged" (memory fingerprint equal to the one taken when
+   an upload was *recorded*). Lists are recorded on several threads, so that upload could still be waiting in
+   another list; the bake then sampled an empty texture. Evidence: in the bad bakes the bake target f27 was all zeros
+   at the end of the frame, while the same lists' dispatches and tables were identical to good bakes. Now a bake's
+   own slots skip the recheck shortcut: left alone only when `texture::unchanged` says the host copy holds these
+   bytes from an upload **already submitted**, otherwise uploaded again in the bake's own list. Also fixed with it:
+   uploads moved to the prelude never set the host copy's `holds`, so `unchanged` found every such texture changed.
+
+**Diagnostics added** (bake log, `VICTORY_LOG_BAKES=1`): `bakes.txt` now lists the dispatches of bake lists (blur,
+mips, BC3 compression) with their tables, and for bake draws and those dispatches the slots picked by index, each
+with `fate` (what the pass before the bake did with it: uploaded / unchanged / recheck: unchanged / tabled / not
+mapped / ...), whether it is queued, and what the host heap holds. Copy lines name the source's host copy.
+The compute steps read through tables (no by-index slots).
+
+**Not checked / open:**
+- Only 3 runs with the fix. If a tattoo still comes out bare: run `play-tattoo-auto.conf`, find the zero atlas
+  (`snap-*-after-last-level.png` with mean 0), then look at the `fate` of the art slots (1024x1024 BC7 `Placed`) in
+  that frame's bake lines.
+- Failure 1 of the 09:45 list (atlas overwritten by other textures' bytes, block noise) was not seen in today's
+  later runs; writer never found.
+- Seen in passing, not looked at: pineapple lamps green in one run (yellow in others); boxers plain grey in the plain
+  run (blue plaid in others). Probably texture streaming / stand-ins, not the bake.
+- Performance: a bake now reads its art slots' whole memory to compare (`unchanged`) instead of a 48 KiB
+  fingerprint; a few textures per bake.
+
+**Driving the game** (route found again 10:30-12:50): `tools/tattoo-route.sh` ends at the shop door (r5). From
+there, by shots: walk in, find the cashier at the counter (left of the entrance from inside), stand in front of the
+counter, hold LT until "TATTOOS & PIERCINGS (Y)" shows, then `tools/tattoo-menu.sh` (montage `shots/menu.jpg`).
+The walk-in varies run to run (NPCs block the door). Leaving the menu with B puts the player behind the counter;
+restart instead of walking back (NPC fights).
+
+## WHERE IT STOOD (2026-11-28 09:45, history)
 
 **Branch** `claude/tattoo-ops-listing` (worktree `.claude/worktrees/tattoo-bake-runbook-9e7cb9`), **not pushed**
 (push to origin AND forgejo). The launcher exe (`target/.../diag/victory.exe`) is built from its tip (`beead0da`):
