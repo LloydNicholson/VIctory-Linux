@@ -1449,6 +1449,45 @@ pub(crate) fn record_at(handle: u64) -> Option<[u32; 3]> {
 }
 
 /// The view recorded at `handle`, if one is (and its resource is alive).
+/// Every slot of the shader-visible view heaps whose record names
+/// `resource` or places a texture in title memory from `start` for `len`
+/// bytes, and whether the host slot shows that record now (diagnostics:
+/// which slot the skin reads a decoration atlas through). Reads records only.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn slots_naming(resource: usize, start: u64, len: u64) -> Vec<String> {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: registered heaps stay alive until `Heap::drop`, which takes
+        // the lock held here.
+        let heap = unsafe { &*(at as *const Heap) };
+        for index in 0..heap.desc.count {
+            let Some(handle) = heap.handle(index) else { break };
+            let Some(v) = view(handle) else { continue };
+            let what = match &v {
+                View::Shader(r, d) if *r == resource => format!("view of the object {:?}", d.map(|d| d[..4].to_vec())),
+                View::Placed(false, rd, vd) => {
+                    let address = u64::from(vd[10]) | u64::from(vd[11]) << 32;
+                    if !(start..start.saturating_add(len)).contains(&address) {
+                        continue;
+                    }
+                    format!(
+                        "placed at +{:#x} {}x{} f{} layers/levels {:#x}, view {:?}",
+                        address - start, rd[4], rd[6], rd[8], rd[7], &vd[..10]
+                    )
+                }
+                _ => continue,
+            };
+            let shows = heap.host.get().and_then(|h| h.as_ref()).and_then(|h| h.slot_shows(index, handle));
+            out.push(format!("heap {at:#x} slot {index}: {what}; host slot shows it: {shows:?}"));
+            if out.len() >= 64 {
+                return out;
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn view(handle: u64) -> Option<View> {
     if handle == 0 {
         return None;

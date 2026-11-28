@@ -589,6 +589,11 @@ pub(crate) fn dump_atlases(frame: u64) {
         // SAFETY: 56 bytes in the description's layout.
         let words = unsafe { std::ptr::from_ref(&desc).cast::<[u32; 14]>().read_unaligned() };
         let bytes = crate::resource::placed_bytes(&words).unwrap_or(0);
+        for line in crate::descriptor::slots_naming(*resource, at as u64, bytes.max(1)) {
+            if let Some(f) = log.as_mut() {
+                let _ = writeln!(f, "  slot: {line}");
+            }
+        }
         let placed = crate::resource::placed_textures_in(at as u64, bytes.max(1));
         if let Some(f) = log.as_mut() {
             let _ = writeln!(f, "atlas frame {frame} {i} {resource:#x} memory {:#x}+{bytes:#x}: {} placed views there", at as u64, placed.len());

@@ -2152,6 +2152,17 @@ impl HostHeap {
     /// has at `handle` now. Its host texture then exists (a slot keeps what
     /// it views), so bringing that texture up to date takes no memory of
     /// the card.
+    /// Whether slot `index` shows the record at `handle` now (diagnostics:
+    /// a slot written with a new view may go on showing the old one,
+    /// `VICTORY_KEEP_SHOWN`). `None`: no such slot.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn slot_shows(&self, index: u32, handle: u64) -> Option<bool> {
+        if index >= self.count {
+            return None;
+        }
+        Some(self.made.get(index)? == record_key(handle))
+    }
+
     pub(crate) fn texture_slot_made_from(&self, index: u32, handle: u64) -> bool {
         if index >= self.count {
             return false;
