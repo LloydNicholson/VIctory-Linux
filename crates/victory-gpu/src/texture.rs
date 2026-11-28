@@ -841,7 +841,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         };
         staging.expected.store(there, Relaxed);
     }
-    // In the prelude, not here (`VICTORY_FIRST_UPLOAD_PRELUDE=1`; off): there, at submission, an upload of a texture a host copy of
+    // In the prelude, not here (`VICTORY_FIRST_UPLOAD_PRELUDE=0`: here): there, at submission, an upload of a texture a host copy of
     // a list submitted earlier wrote is left out. Lists are recorded on
     // several threads: one that samples the title's new decoration atlas
     // uploaded its title memory (zeros, or another texture's bytes) after
@@ -2575,14 +2575,12 @@ mod allocation_costs {
 }
 
 /// Whether first uploads of title memory go in the list's prelude
-/// (`VICTORY_FIRST_UPLOAD_PRELUDE=1`; off: recorded where the list uses the
-/// texture, as before). Off by default: two of five runs with it on ended in
-/// a crash in the title's code (writes to address 0, at two places) that no
-/// run before had, and the shop tattoos still came out pale in two of them
-/// (the skin reads another texture than the atlas the copy wrote).
+/// (`VICTORY_FIRST_UPLOAD_PRELUDE=0`: recorded where the list uses the
+/// texture, as before). (The title crashes once blamed on it came from
+/// `VICTORY_SLOT_CHECK=1`.)
 fn first_upload_prelude() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_FIRST_UPLOAD_PRELUDE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FIRST_UPLOAD_PRELUDE").is_none_or(|v| v != "0"))
 }
 
 /// Title textures that host copies of submitted lists wrote, in submission
