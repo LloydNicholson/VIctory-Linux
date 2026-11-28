@@ -2287,7 +2287,6 @@ impl State {
         if bake && !first && bake_exact() {
             let (writes, noted) = host.texture_news();
             if !noted && BAKE_SERVED.load(Ordering::Relaxed) == writes + 1 {
-                host.texture_slots_flip_for_bake();
                 return;
             }
         }
@@ -2301,8 +2300,6 @@ impl State {
                 due_at_the_last_pass = due,
                 uploaded_so_far = HEAP_TEXTURES.load(Ordering::Relaxed),
                 refreshes_waited_for_bakes = crate::texture::BAKE_WAITED.load(Ordering::Relaxed),
-                partly_streamed_read_for_bakes = crate::texture::BAKE_PARTIAL.load(Ordering::Relaxed),
-                bake_flips = ?crate::descriptor::host::BAKE_FLIPS.each_ref().map(|c| c.load(Ordering::Relaxed)),
                 "a draw of the title's decoration bake: textures picked by index are uploaded first (VICTORY_BAKE_TEXTURES_MS=0: not)"
             );
         }
@@ -2313,7 +2310,6 @@ impl State {
         crate::texture::BAKING.set(false);
         PASS_BUDGET.set(None);
         if bake {
-            host.texture_slots_flip_for_bake();
             BAKED_MS.fetch_add(began.elapsed().as_millis() as u64, Ordering::Relaxed);
         }
     }

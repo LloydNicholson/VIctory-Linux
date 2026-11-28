@@ -314,14 +314,6 @@ static RESHOWN_AFTER: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 /// Slots that show a placed texture from another level than the title's view
 /// in them says now, and are made from that view when the upload it needs
 /// has run ([`HostHeap::texture_slot_flip`]).
-/// How long a bake waits for the submissions its slots' flips wait for.
-const BAKE_FLIP_WAIT_MS: u64 = 250;
-
-/// Since the start: bakes that found slots waiting to flip, those whose wait
-/// ran out, and the slots flipped for bakes
-/// ([`HostHeap::texture_slots_flip_for_bake`]).
-pub(crate) static BAKE_FLIPS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
-
 struct Flip {
     /// The submission to wait for.
     after: u64,
@@ -2446,41 +2438,6 @@ impl HostHeap {
 
     /// Makes the slots whose new view's upload has run
     /// ([`HostHeap::texture_slot_flip`]); returns how many.
-    /// Before a draw of the title's decoration bake: the slots of this heap
-    /// that wait to show their new texture until submissions sent before it
-    /// have run ([`Flip`]) are shown now, after waiting up to
-    /// [`BAKE_FLIP_WAIT_MS`] for those submissions. Until then they show a
-    /// stand-in (`VICTORY_KEEP_SHOWN`), the neutral texture or the texture's
-    /// last view, and the bake keeps what it read: a shop tattoo style baked
-    /// as another texture's block noise (2026-11-28). `VICTORY_BAKE_FLIPS=0`:
-    /// not, as before.
-    pub(crate) fn texture_slots_flip_for_bake(&self) {
-        use std::sync::atomic::Ordering::Relaxed;
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_FLIPS").is_none_or(|v| v != "0")) {
-            return;
-        }
-        let own = std::ptr::from_ref(self) as usize;
-        let after = {
-            let flips = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
-            flips.iter().filter(|f| f.heap == own && f.late.is_none()).map(|f| f.after).max()
-        };
-        let Some(after) = after else {
-            return;
-        };
-        BAKE_FLIPS[0].fetch_add(1, Relaxed);
-        let began = std::time::Instant::now();
-        while crate::host::submissions().1 < after {
-            if began.elapsed() > std::time::Duration::from_millis(BAKE_FLIP_WAIT_MS) {
-                BAKE_FLIPS[1].fetch_add(1, Relaxed);
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_micros(200));
-        }
-        let flipped = self.texture_slots_flip();
-        BAKE_FLIPS[2].fetch_add(flipped as u64, Relaxed);
-    }
-
     pub(crate) fn texture_slots_flip(&self) -> usize {
         use std::sync::atomic::Ordering::Relaxed;
         let finished = crate::host::submissions().1;

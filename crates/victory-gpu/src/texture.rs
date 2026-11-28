@@ -389,10 +389,6 @@ fn bake_waits() -> bool {
 /// although [`no_wait`] is on, since the start.
 pub(crate) static BAKE_WAITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Of those, refreshes of a partly streamed texture read at once for a bake
-/// instead of at most every 30 frames, since the start.
-pub(crate) static BAKE_PARTIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 fn no_wait() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_NO_WAIT").is_some_and(|v| v == "1"))
@@ -1412,12 +1408,7 @@ impl Staging {
             // unmapped pages is slow, and nothing tells us when pages
             // arrive): a mip that streams in shows up to 30 frames late.
             let frame = crate::frame::current();
-            // Not for a bake: it reads the texture once and keeps what it
-            // baked (faces baked from the small mips alone stayed smooth).
-            if for_bake {
-                BAKE_PARTIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            if !for_bake && last.partial.is_some_and(|at| frame < at + 30) {
+            if last.partial.is_some_and(|at| frame < at + 30) {
                 return 0;
             }
             last.partial = Some(frame);
