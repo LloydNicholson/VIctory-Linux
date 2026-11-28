@@ -124,17 +124,38 @@ pub(crate) fn op(list: usize, what: impl FnOnce() -> String) {
     let Some(folder) = folder() else {
         return;
     };
-    static FILE: std::sync::Mutex<Option<(u64, u64, std::fs::File)>> = std::sync::Mutex::new(None);
+    // Lines of two frames interleave (lists of the next frame are recorded
+    // on other threads while one is presented). The file is made empty
+    // only the first time its frame is seen, and appended to after: making
+    // it again at every switch threw away all but the last stretch (the
+    // decoration bake's frame kept 5 lines of thousands).
+    static FILE: std::sync::Mutex<(Option<(u64, std::fs::File)>, Vec<(u64, u64)>)> =
+        std::sync::Mutex::new((None, Vec::new()));
     let what = what();
-    let mut file = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let (file, counts) = &mut *state;
     if file.as_ref().is_none_or(|f| f.0 != frame) {
-        let Ok(made) = std::fs::File::create(folder.join(format!("frame-{frame}-ops.txt"))) else {
+        let first = !counts.iter().any(|c| c.0 == frame);
+        let path = folder.join(format!("frame-{frame}-ops.txt"));
+        let opened = if first {
+            std::fs::File::create(path)
+        } else {
+            std::fs::OpenOptions::new().append(true).open(path)
+        };
+        let Ok(opened) = opened else {
             return;
         };
-        *file = Some((frame, 0, made));
+        if first {
+            counts.push((frame, 0));
+        }
+        *file = Some((frame, opened));
     }
-    if let Some((_, n, f)) = file.as_mut() {
-        *n += 1;
+    let Some(count) = counts.iter_mut().find(|c| c.0 == frame) else {
+        return;
+    };
+    count.1 += 1;
+    let n = count.1;
+    if let Some((_, f)) = file.as_mut() {
         let _ = writeln!(f, "{n} list {list:#x} {what}");
     }
 }
