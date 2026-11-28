@@ -122,7 +122,50 @@ The user allowed stopping and starting the game at will. Claude drives it itself
   shots; at the counter, hold LT and confirm "TATTOOS & PIERCINGS (Y)" before pressing Y. Wait ~15 s for the menu
   before pressing Down, or presses get lost.
 
-## A/B RESULT (2026-11-28 15:45): the 13:00 "fix" does NOT fix it; read this first
+## PICK UP HERE (2026-11-28 evening, stopped by the user before the A/B of the root-view fix)
+
+**Root cause found (strong evidence, fix NOT yet A/B-tested).** Branch `claude/tattoo-ops-listing`, tip `58f730b7`
+(not pushed: push to origin AND forgejo). The launcher exe (`target/x86_64-pc-windows-msvc/diag/victory.exe`) is built
+from it, so **the fix is on in the launcher now**.
+
+- The bare tattoo is a bake that draws nothing. The art is NOT the problem: in-list read-back of the art right before
+  the bake draw is identical in failing and good bakes (1024 BC7 art 0.765 non-zero, 512 one 0.720).
+- The bake's mesh shader (`d4111a6e6ea49d91`) reads its geometry through **root SRV 3**. Root SRVs are bound as
+  one-view tables of the host copy (`draw.rs root_srv_table`), sized to what is left of that copy after the address.
+  Outside title buffer objects the copy is the address's 4 MiB window, so the view ends at the next 4 MiB line;
+  reads past it return zeros. **Every item bake with 0x40000-0x60000 bytes left came out zero (bare); every one with
+  0x150000+ left was right** (6 logged runs; two ambiguous frames where two bakes share a frame). Where the title's
+  buffer lands relative to the grid is random, hence the run-to-run randomness.
+- **Fix (58f730b7, on by default):** `draw.rs root_window`: a root view whose copy ends less than 4 MiB past its
+  address is bound to `shadow::find(address, 4 MiB)` (a window spanning the next cell). `VICTORY_ROOT_REACH_KB=0`
+  turns it off; the log line "a root view's host copy ended soon after its address" counts it.
+- The evening's art changes are now **opt-in** (no effect in A/B): `VICTORY_BAKE_REUPLOAD=1`,
+  `VICTORY_BAKE_SUBMIT_READ=1`, `VICTORY_PRELUDE_HOLDS=1`, `VICTORY_BAKE_RECHECK=0`.
+
+**Next (in this order):**
+1. A/B, alternating, same exe, plain speed: `play-tattoo-plain.conf` (fix on) vs `play-tattoo-plain-old.conf`
+   (`VICTORY_ROOT_REACH_KB=0`). Aim for 4+ runs each. Without the fix, plain runs failed 5 of 6 today. Montages:
+   `tools/ab-finish.sh ../ab3/<name>` puts them in `/mnt/gen3-nvme/victory-capture/ab3/`.
+2. If the fix side still fails: run `play-tattoo-light.conf` (`VICTORY_LOG_BAKES=2`, light log that does not hide the
+   bug) and check the `buffer ... root3 at <addr>+<len>` lines (len = bytes the copy reaches; should now be >= 0x400000)
+   and `snap-*-atlas-*after-last-level.png` means (0 = bare bake).
+3. Watch for a cost: more 8 MiB windows for root views near a 4 MiB line (memory line in the log, fps).
+4. Then: runbook + memory, release build check (`cargo check -p victory-gpu` was clean), push only if asked.
+
+**How a run goes:** `tools/ab-start.sh <conf>` restarts the game, walks the route (`tools/tattoo-route.sh`) and one step
+in (shot n1). The walk-in varies (door panels, NPCs, sometimes past the shop); steer with `tools/pad.sh hold "LY=1
+LX=.." secs` / `RX` turns and shots until LT shows "TATTOOS & PIERCINGS (Y)" in front of the cashier, then
+`tools/ab-finish.sh <name>` (visits Torso, Back, Right Arm Colored + Shaded). Never walk behind the counter or
+press LT on the artist (staff refuse service). `tools/tattoo-cycle.sh` steps through 12 arm tattoos in one session.
+Stop the game by PID (`ps -eo pid,args | grep '[v]ictory\.exe run'`), not `pkill -f` (it kills the calling shell).
+
+**Diagnostics added this evening** (all `VICTORY_LOG_BAKES`): per bake draw the art read back in-list before the draw
+(`snapshot ... nonzero` lines for BC7), every buffer it reads hashed at record/submission vs the card's copy
+(`buffer` lines), slot fates (`fate`), art memory share non-zero (`~mem`), card descriptor bases in atlas dumps;
+`=2` is the light mode. Configs: `play-tattoo-auto2.conf` (full log + 2-frame listing on `go` + PRELUDE_HOLDS),
+`play-tattoo-light.conf`, `play-tattoo-plain.conf`, `play-tattoo-plain-old.conf`.
+
+## A/B RESULT (2026-11-28 15:45): the 13:00 "fix" does NOT fix it
 
 Plain config (no bake log), alternating, same exe (tip `13dd1903`); montages in `/mnt/gen3-nvme/victory-capture/ab/`:
 
