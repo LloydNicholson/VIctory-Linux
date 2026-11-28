@@ -1188,6 +1188,17 @@ extern "system" fn copy_texture_region(
                 host_box,
             )
         };
+        #[cfg(feature = "diagnostics")]
+        if src.kind != FOOTPRINT {
+            crate::capture::after_bake_copy(
+                list,
+                to,
+                dst.resource as usize,
+                (dst.kind != FOOTPRINT).then_some(dst.footprint.offset as u32),
+                src.resource as usize,
+                src.footprint.offset as u32,
+            );
+        }
     }
     #[cfg(not(windows))]
     let _ = (this, dst, x, y, z, src, source_box);

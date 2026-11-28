@@ -544,6 +544,88 @@ pub(crate) fn bake_copy(list: usize, dst: usize, level: Option<u32>, src: usize,
     }
 }
 
+/// Snapshots taken in a bake's own list right after its copy into level 0
+/// of an atlas ([`after_bake_copy`]): frame, name, read-back buffer,
+/// footprint, whether its texels are BC3 blocks written as R32G32B32A32.
+#[cfg(feature = "diagnostics")]
+static SNAPS: std::sync::Mutex<Vec<(u64, String, ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, bool)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// With [`bakes_on`], after a copy into level 0 of a block-compressed
+/// texture: in the same list, the texture's level 0 and the copy's source
+/// are copied into read-back buffers (saved 60 frames later, when the
+/// list has surely run, as `snap-<frame>-...`): what the atlas holds right
+/// after the copy, before anything else can write it.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn after_bake_copy(list: &crate::host::HostList, to: &ID3D12Resource, dst: usize, level: Option<u32>, src: usize, src_sub: u32) {
+    if !bakes_on() || level != Some(0) {
+        return;
+    }
+    // SAFETY: a live resource.
+    let d = unsafe { to.GetDesc() };
+    if bc_block_bytes(d.Format.0 as u32).is_none() || d.Width < 1024 {
+        return;
+    }
+    let Some(host) = crate::host::host() else { return };
+    let frame = crate::queue::presented() + 1;
+    let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
+    if snaps.len() >= 32 {
+        return;
+    }
+    // SAFETY: an open list; `to` is in the copy destination state (the copy
+    // just recorded wrote it), moved to a copy source and back.
+    unsafe {
+        list.list.ResourceBarrier(&[crate::host::transition(to, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+        if let Some((buffer, footprint)) = read_back_of(&host.device, &list.list, to, 0) {
+            snaps.push((frame, format!("snap-{frame}-atlas-{dst:#x}"), buffer, footprint, false));
+        }
+        list.list.ResourceBarrier(&[crate::host::transition(to, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+        // The source is in the copy source state (the copy read it).
+        if let Some(copy) = crate::resource::host_copy(src as crate::object::This) {
+            let sd = copy.texture.GetDesc();
+            if let Some((buffer, footprint)) = read_back_of(&host.device, &list.list, &copy.texture, src_sub) {
+                snaps.push((frame, format!("snap-{frame}-source-{src:#x}-sub{src_sub}"), buffer, footprint, matches!(sd.Format.0, 1..=4)));
+            }
+        }
+    }
+}
+
+/// At a present: snapshots of [`after_bake_copy`] 60 frames old or more
+/// are saved.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn save_snaps(frame: u64) {
+    let due: Vec<_> = {
+        let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
+        if snaps.is_empty() {
+            return;
+        }
+        let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *snaps).into_iter().partition(|s| s.0 + 60 <= frame);
+        *snaps = keep;
+        due
+    };
+    for (_, name, buffer, footprint, blocks) in due {
+        let f = footprint.Footprint;
+        let mut data = std::ptr::null_mut();
+        // SAFETY: the list ran (60 presents later).
+        unsafe {
+            if buffer.Map(0, None, Some(&mut data)).is_err() {
+                continue;
+            }
+            let pitch = f.RowPitch as usize;
+            if blocks {
+                let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * f.Height as usize);
+                let (w, h) = (f.Width as usize * 4, f.Height as usize * 4);
+                save_as(&name, w as u32, h as u32, w * 4, false, &bc_to_rgba(16, w, h, pitch, rows));
+            } else if let Some(block) = bc_block_bytes(f.Format.0 as u32) {
+                let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * (f.Height as usize).div_ceil(4));
+                let (w, h) = (f.Width as usize, f.Height as usize);
+                save_as(&name, w as u32, h as u32, w * 4, false, &bc_to_rgba(block, w, h, pitch, rows));
+            }
+            buffer.Unmap(0, None);
+        }
+    }
+}
+
 /// The last block-compressed textures bake copies wrote ([`bake_copy`]),
 /// with the host copy they had then.
 #[cfg(feature = "diagnostics")]
