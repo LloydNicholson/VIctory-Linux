@@ -7131,6 +7131,11 @@ impl HostList {
                     if staging.take_upload() {
                         #[cfg(feature = "diagnostics")]
                         crate::copystat::add(crate::copystat::C::TexUploads, 1);
+                        // What the copy puts in the host copy, as an inline
+                        // upload notes it (`crate::texture::unchanged`): first
+                        // uploads moved here left it unknown, and every look
+                        // found such a texture changed.
+                        staging.note_held();
                         Some((copy.clone(), staging.clone(), first, *resource))
                     } else {
                         #[cfg(feature = "diagnostics")]

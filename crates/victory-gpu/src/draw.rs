@@ -183,6 +183,21 @@ fn early_budgets() -> (u64, u64) {
     })
 }
 
+/// Whether the pass ahead of a bake takes a slot of the bake's own as up to
+/// date when its memory looks as it did when an upload of it was recorded
+/// (`VICTORY_BAKE_RECHECK=1`: it does, as before). Lists are recorded on
+/// several threads: the upload may be in a list that is submitted after the
+/// bake's, and the bake then samples an empty texture and bakes nothing (the
+/// first tattoo picked after the shop menu opened came out bare now and
+/// then: the bake target all zeros while its art slots had been "rechecked,
+/// unchanged"). Without it the slot goes the plain way: left alone when its
+/// host copy holds these bytes by an upload already submitted
+/// (`crate::texture::unchanged`), uploaded again in the bake's list if not.
+fn bake_trusts_recheck() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_RECHECK").is_some_and(|v| v == "1"))
+}
+
 /// Whether a draw of the title's bake finds the textures it picks by index
 /// as title memory has them at that moment (`VICTORY_BAKE_EXACT=0`: as the
 /// pass leaves them, as before). The pass looks at a slot whose memory was
@@ -227,6 +242,9 @@ const BAKE_PIXEL_SHADERS: [&str; 4] =
 thread_local! {
     /// The slots of the bake draw being prepared, for the pass it runs.
     static BAKE_FIRST: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// (Diagnostics.) What the last bake pass did with each of those slots.
+    #[cfg(feature = "diagnostics")]
+    static BAKE_FATE: std::cell::RefCell<Vec<(u32, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Slots of bake draws put ahead of the queue since the start, and those
@@ -2518,6 +2536,19 @@ impl State {
         }
         // A bake's own slots first, due or not ([`State::bake_slots`]).
         let first: Vec<u32> = BAKE_FIRST.with(|f| std::mem::take(&mut *f.borrow_mut()));
+        let bake_first = first.clone();
+        #[cfg(feature = "diagnostics")]
+        if !bake_first.is_empty() {
+            BAKE_FATE.with(|f| f.borrow_mut().clear());
+        }
+        #[cfg(feature = "diagnostics")]
+        let fate = |i: u32, what: &'static str| {
+            if bake_first.contains(&i) {
+                BAKE_FATE.with(|f| f.borrow_mut().push((i, what)));
+            }
+        };
+        #[cfg(not(feature = "diagnostics"))]
+        let fate = |_: u32, _: &'static str| {};
         if !first.is_empty() {
             let front = host.texture_slots_waiting_of(&first);
             due.retain(|(index, _)| !first.contains(index));
@@ -2603,6 +2634,7 @@ impl State {
         let mut served = true;
         for (index, write) in due {
             if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
+                fate(index, "pass out of budget");
                 served = false;
                 break;
             }
@@ -2631,7 +2663,13 @@ impl State {
             // (all their blocks are shown at other addresses too), and each
             // was shown four frames late, over and over.
             let mut again_in = RECHECK_FRAMES[0];
-            if let Some((at, len, print, looks, uploaded)) = host.texture_slot_checked(index) {
+            // Not for a bake's own slots ([`bake_trusts_recheck`]).
+            let checked = if bake_first.contains(&index) && !bake_trusts_recheck() {
+                None
+            } else {
+                host.texture_slot_checked(index)
+            };
+            if let Some((at, len, print, looks, uploaded)) = checked {
                 if crate::texture::fingerprint(at, len) == print {
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
                     match RECHECK_FRAMES.get(usize::from(looks) + 1) {
@@ -2640,6 +2678,7 @@ impl State {
                         }
                         None => host.texture_slot_done(index, write, None),
                     }
+                    fate(index, "recheck: unchanged");
                     continue;
                 }
                 if recheck_soon() {
@@ -2679,6 +2718,7 @@ impl State {
                     // Streamed out: what the slot showed is let go.
                     host.texture_slot_gone(index);
                     host.texture_slot_later(index, write, frame, most);
+                    fate(index, "not mapped");
                     continue;
                 }
                 host.texture_slot_here(index);
@@ -2687,6 +2727,7 @@ impl State {
                     if mapped <= host.texture_slot_mapped(index) {
                         HEAP_TEXTURES_PARTLY[0].fetch_add(1, Ordering::Relaxed);
                         host.texture_slot_later(index, write, frame, most);
+                        fate(index, "partly mapped, no more than before");
                         continue;
                     }
                     if !crate::texture::committed(address as *const u8, 1) {
@@ -2704,6 +2745,7 @@ impl State {
                 && !crate::resource::title_fills(object as This)
             {
                 host.texture_slot_done(index, write, None);
+                fate(index, "host-written");
                 continue;
             }
             // From here on a host texture is made: not without room. The
@@ -2723,6 +2765,7 @@ impl State {
                 let has_its_texture = reupload_when_full()
                     && heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle));
                 if !has_its_texture {
+                    fate(index, "no room");
                     refused += 1;
                     if full_card_pass() {
                         // Held back for the frames of about four seconds
@@ -2749,6 +2792,7 @@ impl State {
             // (`VICTORY_RESIDENCY=1`: no new host texture or staging while
             // commit is short; after the unmapped slots above were let go.)
             if !crate::residency::admit_texture_pass(required) {
+                fate(index, "residency refused");
                 served = false;
                 break;
             }
@@ -2778,6 +2822,7 @@ impl State {
                 _ => {
                     at_once();
                     host.texture_slot_done(index, write, None);
+                    fate(index, "no resource");
                     continue;
                 }
             };
@@ -2787,6 +2832,7 @@ impl State {
                 at_once();
                 // a render target, a depth or unordered access texture: the host's own
                 host.texture_slot_done(index, write, None);
+                fate(index, "not title-filled");
                 continue;
             }
             // A texture that has a staging buffer now is one draws read
@@ -2821,6 +2867,7 @@ impl State {
                     }
                     None => host.texture_slot_done(index, write, again),
                 }
+                fate(index, if partly.is_some() { "unchanged, partly mapped" } else { "unchanged" });
                 continue;
             }
             // The first upload of a texture no list has used: on a queue of
@@ -2856,6 +2903,7 @@ impl State {
             if ahead.is_none()
                 && (crate::residency::take_staging_deferred() || crate::residency::upload_refused())
             {
+                fate(index, "staging deferred");
                 served = false;
                 break;
             }
@@ -2917,6 +2965,7 @@ impl State {
                 // detile and upload all of it once more.
                 HEAP_TEXTURES_TABLED.fetch_add(1, Ordering::Relaxed);
                 host.texture_slot_done(index, write, again);
+                fate(index, "tabled");
                 continue;
             }
             // Uploaded: the list holds the staging buffer until it has run;
@@ -2930,6 +2979,7 @@ impl State {
                 None
             };
             crate::texture::unstage(resource);
+            fate(index, if partly.is_some() { "uploaded, partly mapped" } else if ahead.is_some() { "upload ahead" } else { "uploaded" });
             SPENT.fetch_add(bytes, Ordering::Relaxed);
             since_asked += bytes;
             if room && since_asked >= 32 << 20 {
@@ -3038,6 +3088,10 @@ impl State {
         crate::capture::trace_texels(list, &[], || self.trace_name("dispatch"));
         #[cfg(feature = "diagnostics")]
         list.note_op(|| self.op_text(format!("dispatch {x}x{y}x{z}"), true));
+        #[cfg(feature = "diagnostics")]
+        crate::capture::bake_dispatch(std::ptr::from_ref(list) as usize, || {
+            self.op_text(format!("{x}x{y}x{z}"), true) + &self.slots_state_text(true)
+        });
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_builder(self.pipeline as This) {
             crate::capture::op(list as *const _ as usize, || format!("builder {}", p.name));
@@ -3231,8 +3285,42 @@ impl State {
         if !p.stages.iter().any(|s| BAKE_PIXEL_SHADERS.contains(&s.shader.hash.as_str())) {
             return;
         }
-        let text = self.op_text(kind(), false);
+        let mut text = self.op_text(kind(), false);
+        text.push_str(&self.slots_state_text(false));
         crate::capture::bake_draw(std::ptr::from_ref(list) as usize, text, &self.targets);
+    }
+
+    /// For `bakes.txt`: the slots each stage picks textures from by index
+    /// (`table_buffer_slots`), and what the host heap holds there now.
+    #[cfg(feature = "diagnostics")]
+    fn slots_state_text(&self, compute: bool) -> String {
+        use std::fmt::Write;
+        let mut text = String::new();
+        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+            return text;
+        };
+        let heap = self
+            .heaps
+            .iter()
+            .filter(|&&h| h != 0)
+            .map(|&h| crate::descriptor::heap(h as This))
+            .find(|h| !h.samplers());
+        let Some(heap) = heap else { return text };
+        let Some(host) = heap.host() else { return text };
+        for stage in &p.stages {
+            for i in self.table_buffer_slots(heap, stage, compute) {
+                let shows = heap.handle(i).and_then(|h| host.slot_shows(i, h));
+                let fate = BAKE_FATE.with(|f| f.borrow().iter().find(|(s, _)| *s == i).map(|(_, w)| *w));
+                let _ = write!(
+                    text,
+                    " ~slot {i} fate {fate:?} queued {} shows {shows:?} host {:#x} made {}",
+                    host.texture_slot_queued(i),
+                    host.slot_resource(i),
+                    host.describe_slot(i).unwrap_or_default()
+                );
+            }
+        }
+        text
     }
 
     #[cfg(feature = "diagnostics")]
@@ -3398,10 +3486,22 @@ impl State {
         let Some(stage) = p.stages.iter().find(|s| BAKE_PIXEL_SHADERS.contains(&s.shader.hash.as_str())) else {
             return Vec::new();
         };
+        self.table_buffer_slots(heap, stage, false)
+    }
+
+    /// The words of a stage's small table buffers (constants and buffers up
+    /// to 2048 bytes) that name texture views of `heap`: the slots a program
+    /// picks textures from by index.
+    fn table_buffer_slots(
+        &self,
+        heap: &crate::descriptor::Heap,
+        stage: &crate::pipeline::host::Stage,
+        compute: bool,
+    ) -> Vec<u32> {
         let t = stage.translated();
         let mut slots = Vec::new();
         for u in t.used.iter().filter(|u| u.root == RootType::Table && u.kind != ResourceType::Sampler) {
-            let Some(Root::Table(table)) = self.roots_ref(false).get(usize::from(u.slot)) else {
+            let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
                 continue;
             };
             let Some(view) = crate::descriptor::view(table + u64::from(u.table_offset_dwords) * 4) else {

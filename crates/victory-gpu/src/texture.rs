@@ -1269,7 +1269,7 @@ impl Staging {
 
     /// The host copy holds what the staging buffer was filled from
     /// ([`unchanged`]).
-    fn note_held(&self) {
+    pub(crate) fn note_held(&self) {
         let hash = self.last.lock().unwrap_or_else(|e| e.into_inner()).hash;
         *self.holds.lock().unwrap_or_else(|e| e.into_inner()) = hash.map(|hash| (self.first, hash));
     }

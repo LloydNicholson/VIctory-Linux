@@ -488,6 +488,11 @@ pub(crate) fn bake_draw(list: usize, text: String, targets: &[usize]) {
     if n.is_power_of_two() {
         tracing::info!(n, frame, "bake draws written to bakes.txt (VICTORY_LOG_BAKES)");
     }
+    {
+        let mut lists = BAKE_LISTS.lock().unwrap_or_else(|e| e.into_inner());
+        lists.retain(|&(l, f)| l != list && f + 2 >= frame);
+        lists.push((list, frame));
+    }
     let mut waiting = BAKE_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
     for &t in targets {
         if t != 0
@@ -496,6 +501,29 @@ pub(crate) fn bake_draw(list: usize, text: String, targets: &[usize]) {
         {
             waiting.push((t, copy));
         }
+    }
+}
+
+/// Lists that recorded a bake draw lately, and the frame.
+#[cfg(feature = "diagnostics")]
+static BAKE_LISTS: std::sync::Mutex<Vec<(usize, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// With [`bakes_on`]: a dispatch recorded in a list that recorded a bake
+/// draw this frame or the one before (the bake's blur, mips and BC3
+/// compression) goes to `bakes.txt` with its ops line.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn bake_dispatch(list: usize, text: impl FnOnce() -> String) {
+    use std::io::Write;
+    if !bakes_on() {
+        return;
+    }
+    let frame = crate::queue::presented() + 1;
+    if !BAKE_LISTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(l, f)| l == list && f + 1 >= frame) {
+        return;
+    }
+    let Some(folder) = folder() else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("bakes.txt")) {
+        let _ = writeln!(f, "dispatch frame {frame} list {list:#x} {}", text());
     }
 }
 
@@ -518,8 +546,9 @@ pub(crate) fn bake_copy(list: usize, dst: usize, level: Option<u32>, src: usize,
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("bakes.txt")) {
         let _ = writeln!(
             f,
-            "copy frame {frame} list {list:#x} to {dst:#x} {}x{} f{} levels {} level {level:?} from {src:#x}",
-            d.Width, d.Height, d.Format.0, d.MipLevels
+            "copy frame {frame} list {list:#x} to {dst:#x} {}x{} f{} levels {} level {level:?} from {src:#x} host {:?}",
+            d.Width, d.Height, d.Format.0, d.MipLevels,
+            crate::resource::host_copy(src as crate::object::This).map(|c| std::sync::Arc::as_ptr(&c) as usize as *const u8)
         );
     }
     if let Some(copy) = crate::resource::host_copy(dst as crate::object::This) {
