@@ -2586,19 +2586,36 @@ fn first_upload_prelude() -> bool {
 }
 
 /// Title textures that host copies of submitted lists wrote, in submission
-/// order (`HostList::prelude` adds a list's at its submission); a texture
-/// leaves when the title releases it.
-static COPY_SUBMITTED: Mutex<std::collections::BTreeSet<usize>> = Mutex::new(std::collections::BTreeSet::new());
+/// order (`HostList::prelude` adds a list's at its submission), with the
+/// levels written (bit `n`: level `n`; all bits: a copy of unknown level);
+/// a texture leaves when the title releases it.
+static COPY_SUBMITTED: Mutex<std::collections::BTreeMap<usize, u64>> = Mutex::new(std::collections::BTreeMap::new());
 
 /// At a list's submission: whether a list submitted before it copied into
 /// `resource`.
 pub(crate) fn copied_by_earlier(resource: usize) -> bool {
-    COPY_SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&resource)
+    COPY_SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&resource)
+}
+
+/// At a list's submission: whether lists submitted before it copied into
+/// every one of the `levels` levels of `resource` (the title's decoration
+/// atlas: every level from the bake; a streamed texture gets some levels by
+/// copies and needs title memory for the others).
+pub(crate) fn wholly_copied_by_earlier(resource: usize, levels: u32) -> bool {
+    let all = if levels >= 64 { u64::MAX } else { (1u64 << levels) - 1 };
+    COPY_SUBMITTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&resource)
+        .is_some_and(|&written| written & all == all)
 }
 
 /// At a list's submission, after its own checks: what its copies wrote.
-pub(crate) fn copies_submitted(resources: &[usize]) {
-    if !resources.is_empty() {
-        COPY_SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()).extend(resources.iter().copied());
+pub(crate) fn copies_submitted(written: &[(usize, u64)]) {
+    if !written.is_empty() {
+        let mut map = COPY_SUBMITTED.lock().unwrap_or_else(|e| e.into_inner());
+        for &(r, levels) in written {
+            *map.entry(r).or_insert(0) |= levels;
+        }
     }
 }

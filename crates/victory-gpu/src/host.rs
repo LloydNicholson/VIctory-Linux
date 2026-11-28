@@ -2572,7 +2572,7 @@ struct Deferred {
     /// another list's copy wrote since is told (`HostList::prelude`).
     #[cfg(feature = "diagnostics")]
     inline_uploads: Vec<usize>,
-    copied_into: Vec<usize>,
+    copied_into: Vec<(usize, u64)>,
     /// Title-written textures whose staging buffer is copied into the host
     /// texture in this list's prelude if refreshed or not uploaded yet.
     /// (With the title texture, to look again at submission whether a host
@@ -7078,7 +7078,7 @@ impl HostList {
             // before this one copied into.
             let deferred = self.deferred();
             for &r in &deferred.inline_uploads {
-                if crate::texture::copied_by_earlier(r) && !deferred.copied_into.contains(&r) {
+                if crate::texture::copied_by_earlier(r) && !deferred.copied_into.iter().any(|e| e.0 == r) {
                     let n = INLINE_LATE.fetch_add(1, Ordering::Relaxed) + 1;
                     if n <= 16 || n.is_power_of_two() {
                         tracing::warn!(
@@ -7108,8 +7108,11 @@ impl HostList {
                     // texture the title copies only some levels into (streamed
                     // mips) lost the upload its other levels needed.
                     if prelude_skip()
-                        && crate::texture::copied_by_earlier(*resource)
-                        && !deferred.copied_into.contains(resource)
+                        && !deferred.copied_into.iter().any(|e| e.0 == *resource)
+                        && crate::texture::wholly_copied_by_earlier(*resource, {
+                            // SAFETY: a live resource.
+                            u32::from(unsafe { copy.texture.GetDesc() }.MipLevels)
+                        })
                     {
                         staging.take_upload();
                         let n = PRELUDE_SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
@@ -7844,8 +7847,17 @@ impl HostList {
     }
 
     /// Notes a copy of this list into title texture `resource`.
-    pub(crate) fn note_copied_into(&self, resource: usize) {
-        self.deferred().copied_into.push(resource);
+    pub(crate) fn note_copied_into(&self, resource: usize, level: Option<u32>) {
+        let bit = match level {
+            Some(l) if l < 64 => 1u64 << l,
+            Some(_) => 0,
+            None => 0,
+        };
+        let mut d = self.deferred();
+        match d.copied_into.iter_mut().find(|e| e.0 == resource) {
+            Some(e) => e.1 |= bit,
+            None => d.copied_into.push((resource, bit)),
+        }
     }
 
     /// Copies `staging` into `copy` in this list's prelude when submitted,
