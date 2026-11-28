@@ -107,7 +107,20 @@ The user allowed stopping and starting the game at will. Claude drives it itself
   art; the four f28 targets are always empty.
 - Switching styles again makes **no new bakes**, yet only Shaded is noise. So the style is chosen when the skin is
   drawn, from a texture picked by index, and that texture is what's broken. The bake is not the cause for Shaded.
-- Next: diff the skin draw's picked slots in a Colored frame vs a Shaded frame (`play-tattoo-slots.conf`).
+- Run 2 (Back, Eastern Dragon): Shaded = heavy block noise over the whole back. Run 3 (Man's Ruin): **Shaded and
+  Colored both correct.** So it's a race, not a fixed per-style bug.
+- In the menu frames the 2048x2048 bake targets (f27/f28) are not read by any draw at all: the skin must read a
+  copy (likely BC-compressed by the title after the bake). Colored vs Shaded frame listings
+  (`frame-5654/5655` Colored, `5911/5912` Shaded, run 3) differ in ~200 slots each way, mostly dynamic ones, so the
+  plain diff doesn't single out the style texture.
+- The `go` trigger can now be used repeatedly in one run (`afe3db98`).
+- Next: find the pass that turns the bake target into what the skin reads (a copy or compute dispatch reading
+  the bake target right after the bake), then catch a failing run and look at that texture's slot (null, a
+  `VICTORY_KEEP_SHOWN` stand-in, or not uploaded). An A/B with `VICTORY_KEEP_SHOWN=0` should turn noise into bare
+  skin if a stand-in is what shows.
+- Route caveat: the walk in `tattoo-route.sh` drifts between runs (run 2 ended at the water cooler). Check the
+  shots; at the counter, hold LT and confirm "TATTOOS & PIERCINGS (Y)" before pressing Y. Wait ~15 s for the menu
+  before pressing Down, or presses get lost.
 
 ## How to work with the user's setup
 
