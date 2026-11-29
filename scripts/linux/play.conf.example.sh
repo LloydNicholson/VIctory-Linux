@@ -63,6 +63,10 @@ SHOT_EVERY_MIN=3
 # memory, so the card, not the CPU, looks for what shaders wrote in them: 31.5 MB a frame compared on the CPU -> none.
 # Series X, parked outdoors, separate runs at 1 MiB / 256 KiB / 64 KiB: 69.8 / 68.1 / 66.1 ms; picture the same, VRAM
 # 13.0 of 15 GB on a 16 GB card. Wins over VICTORY_CARD_BUFFERS_MIN_MB.
+# VICTORY_MESH_X_ONLY=1: indirect mesh dispatches run as (x, 1, 1), as the console runs them (its mesh dispatches are
+# one-dimensional). Without it the near ground's terrain colour draws, whose records leave y and z 0, run empty and the
+# sand within ~30-40 m of the player is flat grey. Series X, frozen save on the beach, two alternated off/on pairs:
+# grey every time without, textured sand every time with; the rest of the picture and the frame rate the same.
 # VICTORY_RAY_OFF=all (not set here): the title still sends its ray-tracing passes while the structure builder is off,
 # so they trace empty structures; leaving them out is ~20% faster (boat checkpoint 104 -> 84 ms) and takes the white
 # blotches of reflections off some floors, at the cost of the passes' own look. The title's rtDynamicShadows=false
@@ -73,4 +77,4 @@ VICTORY_TITLE_PRIORITIES=0 VICTORY_CARD_AWAKE=1 VICTORY_SHOW_AFTER=0 VICTORY_AMB
 VICTORY_THIN=1 VICTORY_JOIN_PARTS=8 VICTORY_UPLOAD_AHEAD=1 VICTORY_TOLD_HOLES=1
 VICTORY_PORT_DESCRIPTORS=1 VICTORY_PORT_CBV=1 VICTORY_PORT_GUARD=1
 VICTORY_CARD_BUFFERS_MIN_MB=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_DSP_PASS=4 VICTORY_DSP_PASS_GAIN=4 VICTORY_DIRECT_PROTECT=1
-VICTORY_WC_NO_BACK=1 VICTORY_CARD_BUFFERS_MIN_KB=64"
+VICTORY_WC_NO_BACK=1 VICTORY_CARD_BUFFERS_MIN_KB=64 VICTORY_MESH_X_ONLY=1"

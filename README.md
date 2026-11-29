@@ -43,13 +43,18 @@ Fixed since 2026-11-26:
 - **Phone callers can be heard.** The title plays their voices through the audio DSP's short "phone speaker"
   convolution, for which the runtime gave silence. `VICTORY_DSP_PASS=4 VICTORY_DSP_PASS_GAIN=4` (in the example
   switches) passes those voices through dry; the speaker's filtering itself is not done yet.
+- **The sand near the player is sand again** (it was flat grey, or black with some switches, within ~30-40 m of
+  the player on beaches, with a jagged edge). The near ground's terrain colour draws are indirect mesh dispatches whose
+  records the title leaves at `[n, 0, 0]`, as the console runs mesh dispatches one-dimensionally; our argument clamp
+  kept y and z, so those draws ran empty. `VICTORY_MESH_X_ONLY=1` (in the example switches) runs them as `(n, 1, 1)`.
 - **An on-screen performance HUD** (Belobug's): `VICTORY_PANEL=1` or F3, sized by `VICTORY_PANEL_SCALE` and
   `VICTORY_PANEL_STEPS`.
 
 What is known to be wrong on Linux:
 
 - **Black ground in places outdoors** (sand under the mangroves solid black, things on it lit) with the Series X
-  profile: the 16 GB card fills up and tens of thousands of textures get no copy on it. Started with
+  profile: the 16 GB card fills up and tens of thousands of textures get no copy on it. It may share a cause with the grey sand
+  near the player (fixed above); not checked again with `VICTORY_MESH_X_ONLY=1`. Started with
   `--console series-s` (`RUN_ARGS="--console series-s"` in play.conf) the ground is right (the card holds ~7 GB, the title renders at 1280x720 and upscales); on
   Series S, `VICTORY_FFX_SCALE` and a larger `VICTORY_OUTPUT` stop the title at start, so leave them off there.
 
