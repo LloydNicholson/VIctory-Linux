@@ -8,9 +8,10 @@ vkd3d-proton on Mesa's RADV driver, on an AMD Radeon card. It is playable, not f
 **This repository contains no game files, code or assets.** You need your own copy of the game. It is not affiliated
 with or endorsed by the game's developer or publisher.
 
-## Where it stands (2026-11-27)
+## Where it stands (2026-11-29)
 
-Tested on one PC, with `main` (VIctory-7900XTX's `main` up to renderer port 6, and this fork's Linux work):
+Tested on one PC, with `main` (VIctory-7900XTX's `main` up to renderer port 6, and this fork's Linux work) and the
+example switches of `scripts/linux/play.conf.example.sh`:
 
 | | |
 |---|---|
@@ -18,19 +19,21 @@ Tested on one PC, with `main` (VIctory-7900XTX's `main` up to renderer port 6, a
 | RAM | **32 GB** |
 | GPU | AMD Radeon RX 9060 XT, 16 GB (RDNA 4) |
 | OS | Nobara Linux 44 (Fedora), kernel 7.3, KDE Plasma 6.7 on Wayland, 1920x1080 |
-| Driver | Mesa 26.2.6 (RADV) |
+| Driver | Mesa 26.2.6 (RADV), built with `scripts/linux/build-radv.sh` (for mouths, below) |
 | Proton | Proton-CachyOS 11.0 (20261015), vkd3d-proton 1.1-5656 |
-| Profile | Series X |
+| Profile | Series X, FSR 4 (quality) from 2560x1440 to 3840x2160 |
 
 | | |
 |---|---|
+| On foot on a beach (2026-11-29) | **49-51 ms a frame (19-20 fps)**, ~2,600-2,800 draws, ray-traced passes on |
+| Parked outdoors (2026-11-29) | 52.7 ms with the example switches (67.4 ms before `VICTORY_THIN=1`, ~72 ms before `VICTORY_WC_NO_BACK=1` and `VICTORY_CARD_BUFFERS_MIN_KB=64`) |
 | Menus and title screens | 30 fps, while a "PREPARING SHADERS nn%" bar makes the pipelines earlier runs used |
-| Prologue, prison scene | 86-91 ms a frame (about 11 fps), ~4,700 draws (timed with card steps on) |
-| Crowded prison room | ~120 ms (8 fps), ~10,600 draws |
-| Boat checkpoint ("Just Like Paradise") | 101-116 ms with the stock settings; **about 70 ms (14 fps)** with card steps, renderer ports 2, 5 and 6 and a 1080p output (`scripts/linux/play.conf.example.sh` says how) |
-| Walking about on the first island | ~81-93 ms (11-12 fps) with the example switches; 106.8 ms before the two 16 GB-card switches (`VICTORY_CARD_BUFFERS_MIN_MB=1`, `VICTORY_WINDOWS_BAR_MB=4096`) |
+| Prologue, prison scene (2026-11-27, before FSR 4) | 86-91 ms a frame (about 11 fps), ~4,700 draws (timed with card steps on) |
+| Crowded prison room (2026-11-27) | ~120 ms (8 fps), ~10,600 draws |
+| Boat checkpoint ("Just Like Paradise", 2026-11-27) | 101-116 ms with the stock settings; **about 70 ms (14 fps)** with card steps, renderer ports 2, 5 and 6 and a 1080p output (`scripts/linux/play.conf.example.sh` says how) |
+| Walking about on the first island (2026-11-27) | ~81-93 ms (11-12 fps) with the example switches; 106.8 ms before the two 16 GB-card switches (`VICTORY_CARD_BUFFERS_MIN_MB=1`, `VICTORY_WINDOWS_BAR_MB=4096`) |
 | Opening cutscenes | 100-180 ms |
-| Where the time goes | the thread that prepares submissions, not the card (the card is about half busy); the wineserver takes ~6% of one core |
+| Where the time goes | the thread that prepares and submits the title's lists, not the card (the card is about half busy); the wineserver takes ~6% of one core |
 | Memory | **32 GB is enough to play**: across six measured runs, with desktop apps open, at least 5.3 GB stayed free and swap grew by about 3 GB (6 GB on a first run with cold caches). |
 
 Fixed since 2026-11-26:
@@ -47,6 +50,14 @@ Fixed since 2026-11-26:
   the player on beaches, with a jagged edge). The near ground's terrain colour draws are indirect mesh dispatches whose
   records the title leaves at `[n, 0, 0]`, as the console runs mesh dispatches one-dimensionally; our argument clamp
   kept y and z, so those draws ran empty. `VICTORY_MESH_X_ONLY=1` (in the example switches) runs them as `(n, 1, 1)`.
+- **FSR 4 to 4K.** AMD's PC FidelityFX upscaler (FSR 4.1.1 under Proton-CachyOS 11 on an RX 9060 XT) takes the
+  title's 2560x1440 to 3840x2160 (`VICTORY_FSR_4K=quality`, `VICTORY_FIDELITYFX_DIR`; the example switches say how).
+  Far cleaner than the title's own upscaler, at about the same frame rate.
+- **Faster frames:** `VICTORY_THIN=1` (back on now that trees are fixed), `VICTORY_WC_NO_BACK=1` and
+  `VICTORY_CARD_BUFFERS_MIN_KB=64` (both in the example switches) took a parked outdoor frame from ~72 to ~53 ms.
+- **Tattoos and face decorations** (they came out bare or as block noise): a root view's host copy now reaches at
+  least 4 MiB past its address (on by default; `VICTORY_ROOT_REACH_KB=0` for the old behaviour). In a session check 26
+  of 26 bakes came out right; still being watched in normal play.
 - **An on-screen performance HUD** (Belobug's): `VICTORY_PANEL=1` or F3, sized by `VICTORY_PANEL_SCALE` and
   `VICTORY_PANEL_STEPS`.
 
@@ -69,6 +80,8 @@ What is known to be wrong on Linux:
 - `VICTORY_CARD_STEPS=2` (play.ps1's value) hands back wrong skinned meshes (stretched slabs over people, faces lost):
   use `0`, as the Linux launcher does.
 - Glowing eyes in some close-ups; textures that appear late while the title streams.
+- Rare single white frames (two in 12 minutes in one Series X session).
+- With a 1920x1080 output the title draws its HUD twice the size (it sizes the HUD by console model).
 - A first start after a build, driver or Proton change has nothing recorded to prepare yet and stutters in places;
   later starts prepare it behind the bar.
 - Once, a start stopped about 7 s in on a breakpoint in the title's own code, before the title screens; starting
