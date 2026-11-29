@@ -3507,6 +3507,31 @@ fn title_memory_changed(at: usize, len: usize) -> std::sync::RwLockWriteGuard<'s
     g
 }
 
+/// A write of the title's at `at` stopped on a page the guards protected by
+/// the kernel's write protection (`VICTORY_UFFD_GUARDS`: the runtime's
+/// userfaultfd), taken by one of the runtime's threads, not by the writing
+/// thread as [`install`]'s handler is: opens the block as that handler does.
+/// The caller takes the protection off the page afterwards in any case (that
+/// wakes the writer), so a write the guards did not expect never stops the
+/// thread for good. No store is done beside the guard here: the writer's
+/// registers are not known.
+pub fn title_memory_write_fault(at: usize) {
+    let _fault = crate::timeline::span("a fault looked at (userfaultfd)");
+    let block = at / BLOCK;
+    for _ in 0..3 {
+        if !PROTECTED.any(block, block + 1) {
+            return;
+        }
+        let (opened, _waited) = open_faulted(at);
+        if opened != 0 {
+            crate::port_descriptors::faulted(at, 0);
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::add(crate::copystat::C::GuardFaults, 1);
+            return;
+        }
+    }
+}
+
 /// Registers the handler that takes writes to guarded blocks, once, ahead
 /// of the crash reporter's.
 pub(crate) fn install() {

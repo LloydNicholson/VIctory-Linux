@@ -94,6 +94,168 @@ unsafe extern "C" fn protect(args: *mut Show) -> u32 {
 #[unsafe(no_mangle)]
 pub static victory_pages_has_protect: usize = 1;
 
+// ---------------------------------------------------------------------------
+// The guards through a userfaultfd (`VICTORY_UFFD_GUARDS`): pages the runtime
+// shows are write-protected by the kernel itself, not by `mprotect`, and a
+// write there stops the writing thread until one of the runtime's threads,
+// waiting in [`uffd_wait`], has opened the block ([`uffd_protect`]). No
+// signal, no Wine: natively ~7.5 us a write fault against ~5 us for a bare
+// SIGSEGV and ~40 us through Wine's exception dispatch in the game, ~1.6 us
+// to protect a 64 KiB block.
+
+/// Its name in the file says the library has the `uffd_*` calls.
+#[unsafe(no_mangle)]
+pub static victory_pages_has_uffd: usize = 1;
+
+const READ: usize = 0;
+const IOCTL: usize = 16;
+const USERFAULTFD: usize = 323;
+const O_CLOEXEC: usize = 0o2000000;
+const UFFD_USER_MODE_ONLY: usize = 1;
+const UFFD_API: u64 = 0xaa;
+const UFFDIO_API: usize = 0xc018_aa3f;
+const UFFDIO_REGISTER: usize = 0xc020_aa00;
+const UFFDIO_WRITEPROTECT: usize = 0xc018_aa06;
+const UFFDIO_REGISTER_MODE_WP: u64 = 2;
+const UFFDIO_WRITEPROTECT_MODE_WP: u64 = 1;
+const UFFD_FEATURE_WP_HUGETLBFS_SHMEM: u64 = 0x1000;
+const UFFD_FEATURE_WP_UNPOPULATED: u64 = 0x2000;
+const UFFD_EVENT_PAGEFAULT: u8 = 0x12;
+const EINTR: isize = -4;
+
+/// The process's userfaultfd, or a negative error number (0: none yet).
+static UFFD: core::sync::atomic::AtomicIsize = core::sync::atomic::AtomicIsize::new(0);
+
+/// A system call of up to three arguments.
+unsafe fn syscall3(n: usize, a: usize, b: usize, c: usize) -> isize {
+    let result: isize;
+    // SAFETY: the caller's.
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") n as isize => result,
+            in("rdi") a,
+            in("rsi") b,
+            in("rdx") c,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack)
+        );
+    }
+    result
+}
+
+/// Arguments of [`uffd_open`] and [`uffd_register`]: a range (unused by the
+/// first) and the outcome, 0 or a negative error number.
+#[repr(C)]
+pub struct Range {
+    at: usize,
+    bytes: usize,
+    result: isize,
+}
+
+/// Makes the process's userfaultfd (once): user-mode faults only (no
+/// privilege needed), write-protection of shared memory. Blocking reads.
+unsafe extern "C" fn uffd_open(args: *mut Show) -> u32 {
+    // SAFETY: the caller passes a `Range`.
+    let a = unsafe { &mut *args.cast::<Range>() };
+    let now = UFFD.load(core::sync::atomic::Ordering::Acquire);
+    if now != 0 {
+        a.result = if now > 0 { 0 } else { now };
+        return 0;
+    }
+    // SAFETY: plain system calls on our own descriptor.
+    let fd = unsafe { syscall3(USERFAULTFD, O_CLOEXEC | UFFD_USER_MODE_ONLY, 0, 0) };
+    if fd < 0 {
+        UFFD.store(fd, core::sync::atomic::Ordering::Release);
+        a.result = fd;
+        return 0;
+    }
+    let mut api: [u64; 3] = [UFFD_API, UFFD_FEATURE_WP_HUGETLBFS_SHMEM | UFFD_FEATURE_WP_UNPOPULATED, 0];
+    // SAFETY: as above; `api` is a `struct uffdio_api`.
+    let r = unsafe { syscall3(IOCTL, fd as usize, UFFDIO_API, api.as_mut_ptr() as usize) };
+    let fd = if r < 0 { r } else { fd };
+    UFFD.store(fd, core::sync::atomic::Ordering::Release);
+    a.result = if fd < 0 { fd } else { 0 };
+    0
+}
+
+/// Registers `[at, at + bytes)` (pages the runtime shows) for write
+/// protection. A mapping made there later (`show`) is registered anew.
+unsafe extern "C" fn uffd_register(args: *mut Show) -> u32 {
+    // SAFETY: the caller passes a `Range`.
+    let a = unsafe { &mut *args.cast::<Range>() };
+    let fd = UFFD.load(core::sync::atomic::Ordering::Acquire);
+    if fd <= 0 {
+        a.result = if fd < 0 { fd } else { -9 };
+        return 0;
+    }
+    // struct uffdio_register: range { start, len }, mode, ioctls.
+    let mut reg: [u64; 4] = [a.at as u64, a.bytes as u64, UFFDIO_REGISTER_MODE_WP, 0];
+    // SAFETY: as above.
+    a.result = unsafe { syscall3(IOCTL, fd as usize, UFFDIO_REGISTER, reg.as_mut_ptr() as usize) };
+    0
+}
+
+/// Write-protects `[at, at + bytes)` (registered), or takes the protection
+/// off (`writable`), which also wakes the threads stopped on a write there.
+unsafe extern "C" fn uffd_protect(args: *mut Show) -> u32 {
+    // SAFETY: the caller passes a `Protect`.
+    let a = unsafe { &mut *args.cast::<Protect>() };
+    let fd = UFFD.load(core::sync::atomic::Ordering::Acquire);
+    if fd <= 0 {
+        a.result = if fd < 0 { fd } else { -9 };
+        return 0;
+    }
+    // struct uffdio_writeprotect: range { start, len }, mode.
+    let mode = if a.writable != 0 { 0 } else { UFFDIO_WRITEPROTECT_MODE_WP };
+    let mut wp: [u64; 3] = [a.at as u64, a.bytes as u64, mode];
+    // SAFETY: as above.
+    a.result = unsafe { syscall3(IOCTL, fd as usize, UFFDIO_WRITEPROTECT, wp.as_mut_ptr() as usize) };
+    0
+}
+
+/// Arguments of [`uffd_wait`]: the address of the write, and 0 or a negative
+/// error number (`EINTR`: nothing came, ask again).
+#[repr(C)]
+pub struct Wait {
+    address: usize,
+    result: isize,
+}
+
+/// Waits for the next write to a write-protected page: its address. The
+/// writing thread stays stopped until the page's protection is taken off.
+unsafe extern "C" fn uffd_wait(args: *mut Show) -> u32 {
+    // SAFETY: the caller passes a `Wait`.
+    let a = unsafe { &mut *args.cast::<Wait>() };
+    let fd = UFFD.load(core::sync::atomic::Ordering::Acquire);
+    if fd <= 0 {
+        a.result = if fd < 0 { fd } else { -9 };
+        return 0;
+    }
+    loop {
+        // struct uffd_msg: event (u8) at 0, pagefault.flags at 8, pagefault.address at 16.
+        let mut msg = [0u64; 4];
+        // SAFETY: as above; 32 bytes of ours.
+        let n = unsafe { syscall3(READ, fd as usize, msg.as_mut_ptr() as usize, 32) };
+        if n < 0 {
+            a.result = n;
+            return 0;
+        }
+        if n == 32 && (msg[0] & 0xff) as u8 == UFFD_EVENT_PAGEFAULT {
+            a.address = msg[2] as usize;
+            a.result = 0;
+            return 0;
+        }
+        if n != 32 {
+            a.result = EINTR;
+            return 0;
+        }
+        // Another event (none is asked for): the next.
+    }
+}
+
 /// Wine's table of a unix library's calls.
 #[unsafe(no_mangle)]
-pub static __wine_unix_call_funcs: [unsafe extern "C" fn(*mut Show) -> u32; 2] = [show, protect];
+pub static __wine_unix_call_funcs: [unsafe extern "C" fn(*mut Show) -> u32; 6] =
+    [show, protect, uffd_open, uffd_register, uffd_protect, uffd_wait];

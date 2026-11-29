@@ -1790,6 +1790,43 @@ mod direct {
         result: isize,
     }
 
+    /// `uffd_open` and `uffd_register`'s arguments.
+    #[repr(C)]
+    struct Range {
+        at: usize,
+        bytes: usize,
+        result: isize,
+    }
+
+    /// `uffd_wait`'s.
+    #[repr(C)]
+    struct Wait {
+        address: usize,
+        result: isize,
+    }
+
+    /// The library's calls, by their place in its table.
+    const SHOW: u32 = 0;
+    const PROTECT: u32 = 1;
+    const UFFD_OPEN: u32 = 2;
+    const UFFD_REGISTER: u32 = 3;
+    const UFFD_PROTECT: u32 = 4;
+    const UFFD_WAIT: u32 = 5;
+
+    /// Whether the guards protect the pages the runtime shows through the
+    /// library's userfaultfd (`VICTORY_UFFD_GUARDS=1`; off unless given, with
+    /// `VICTORY_DIRECT_PROTECT=1` as well, and only if the library has the
+    /// calls and the kernel the userfaultfd): a write there stops its thread
+    /// until one of ours ("victory-uffd-N") has opened the block, with no
+    /// signal and no Wine (natively ~7.5 us a write fault, against ~40 us
+    /// through Wine's exception dispatch in the game; ~1.6 us to protect a
+    /// 64 KiB block). Every range shown is registered for it; one that is not
+    /// (or any failure) is protected by `mprotect` as before.
+    static UFFD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Shown ranges registered, and those that could not be.
+    static REGISTERED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
     #[repr(C)]
     struct UnicodeString {
         length: u16,
@@ -1848,6 +1885,27 @@ mod direct {
             // number, and an older library has one.
             let protects = std::fs::read(&path).is_ok_and(|bytes| bytes.windows(25).any(|w| w == b"victory_pages_has_protect"));
             tracing::info!(protects, "victory_pages.so: protection changes without Wine available");
+            let uffd_asked = std::env::var_os("VICTORY_UFFD_GUARDS").is_some_and(|v| v == "1");
+            let has_uffd = uffd_asked && std::fs::read(&path).is_ok_and(|bytes| bytes.windows(22).any(|w| w == b"victory_pages_has_uffd"));
+            if has_uffd {
+                let mut args = Range { at: 0, bytes: 0, result: 0 };
+                let status = call(out[1], UFFD_OPEN, (&raw mut args).cast());
+                let on = status == 0 && args.result == 0;
+                tracing::info!(on, error = args.result, "the guards through a userfaultfd (VICTORY_UFFD_GUARDS)");
+                if on {
+                    UFFD.store(true, std::sync::atomic::Ordering::Release);
+                    victory_gpu::title_memory_protector(protect_uffd);
+                    for n in 0..2 {
+                        let library = (out[1], call);
+                        let _ = std::thread::Builder::new()
+                            .name(format!("victory-uffd-{n}"))
+                            .spawn(move || take_faults(library));
+                    }
+                    return Some((out[1], call));
+                }
+            } else if uffd_asked {
+                tracing::warn!("VICTORY_UFFD_GUARDS=1, but victory_pages.so has no uffd calls: the guards go on as before");
+            }
             if protects {
                 victory_gpu::title_memory_protector(protect);
             }
@@ -1867,17 +1925,85 @@ mod direct {
         let mut args = Protect { at, bytes, writable: usize::from(writable), result: 0 };
         // SAFETY: the library's second call (checked present before this was
         // handed out); the pages are title memory the runtime shows.
-        let status = unsafe { call(library, 1, (&raw mut args).cast()) };
+        let status = unsafe { call(library, PROTECT, (&raw mut args).cast()) };
         status == 0 && args.result == 0
     }
 
-    /// Shows the shared pages mapped at `from` at `at` as well.
+    /// Shows the shared pages mapped at `from` at `at` as well (registered for
+    /// the guards' write protection, with `VICTORY_UFFD_GUARDS`).
     pub(super) fn show(from: usize, at: usize, bytes: usize) -> bool {
         let Some((library, call)) = *LIBRARY else { return false };
         let mut args = Show { from, bytes, at, result: 0 };
-        // SAFETY: the library's only call; `at` is the caller's reservation.
-        let status = unsafe { call(library, 0, (&raw mut args).cast()) };
-        status == 0 && args.result == at as isize
+        // SAFETY: the library's first call; `at` is the caller's reservation.
+        let status = unsafe { call(library, SHOW, (&raw mut args).cast()) };
+        let shown = status == 0 && args.result == at as isize;
+        if shown && UFFD.load(std::sync::atomic::Ordering::Acquire) {
+            let mut range = Range { at, bytes, result: 0 };
+            // SAFETY: the library's `uffd_register`, of the mapping just made.
+            let status = unsafe { call(library, UFFD_REGISTER, (&raw mut range).cast()) };
+            let done = status == 0 && range.result == 0;
+            let n = REGISTERED[usize::from(!done)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if !done && n < 8 {
+                tracing::warn!(
+                    address = format_args!("{at:#x}"),
+                    bytes,
+                    error = range.result,
+                    "shown pages not registered for the guards' write protection: protected by mprotect as before"
+                );
+            }
+            if n.is_power_of_two() {
+                tracing::info!(
+                    registered = REGISTERED[0].load(std::sync::atomic::Ordering::Relaxed),
+                    failed = REGISTERED[1].load(std::sync::atomic::Ordering::Relaxed),
+                    "shown ranges registered for the guards' write protection (VICTORY_UFFD_GUARDS)"
+                );
+            }
+        }
+        shown
+    }
+
+    /// [`protect`] through the userfaultfd (`VICTORY_UFFD_GUARDS`): the
+    /// kernel's write protection of `[at, at + bytes)`, or off again
+    /// (`writable`, which wakes a writer stopped there). A range that is not
+    /// registered gets `mprotect`, as with [`protect`]; opening a range does
+    /// both ways, so whichever way it was protected, it is open.
+    fn protect_uffd(at: usize, bytes: usize, writable: bool) -> bool {
+        let Some((library, call)) = *LIBRARY else { return false };
+        let mut args = Protect { at, bytes, writable: usize::from(writable), result: 0 };
+        // SAFETY: the library's `uffd_protect`; the pages are title memory the runtime shows.
+        let status = unsafe { call(library, UFFD_PROTECT, (&raw mut args).cast()) };
+        let done = status == 0 && args.result == 0;
+        if done && !writable {
+            return true;
+        }
+        // Not registered, or opening: `mprotect` as before (a no-op on pages
+        // never made read-only that way).
+        let protected = protect(at, bytes, writable);
+        if writable { done || protected } else { protected }
+    }
+
+    /// A thread of ours that takes the title's writes to pages the guards
+    /// protected through the userfaultfd, one at a time: the guards open the
+    /// block, then the page's protection is taken off whatever they did, so
+    /// the writer goes on.
+    fn take_faults((library, call): (u64, Call)) {
+        loop {
+            let mut wait = Wait { address: 0, result: 0 };
+            // SAFETY: the library's `uffd_wait`.
+            let status = unsafe { call(library, UFFD_WAIT, (&raw mut wait).cast()) };
+            if status != 0 || wait.result != 0 {
+                if wait.result != -4 {
+                    tracing::warn!(status, error = wait.result, "waiting for the guards' write faults failed");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                continue;
+            }
+            victory_gpu::title_memory_write_fault(wait.address);
+            let page = wait.address & !0xfff;
+            let mut open = Protect { at: page, bytes: 0x1000, writable: 1, result: 0 };
+            // SAFETY: as above; the page the title's thread waits on.
+            unsafe { call(library, UFFD_PROTECT, (&raw mut open).cast()) };
+        }
     }
 }
 
