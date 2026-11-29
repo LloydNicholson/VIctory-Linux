@@ -54,6 +54,11 @@ SHOT_EVERY_MIN=3
 # (Series X profile, 4K output; quality renders 2560x1440). Under Proton-CachyOS 11 on an RX 9060 XT the SDK offers
 # FSR 4.1.1 and it runs; it looks far cleaner than the title's own upscaler or the Series S profile, at about the
 # same frame rate. Without the DLL or an FSR 4 provider the run stops at start and says why.
+# VICTORY_WC_NO_BACK=1: what shaders write into title memory the title asked for as write-combined (64 KiB and up)
+# stays on the card instead of being copied back each frame; the console's CPU does not read such memory back. Series
+# X, FSR 4 quality, parked outdoors, one run switching it every 10 s (13 + 13 phases in the world): 74.7 -> 70.4 ms a
+# frame, faster in 13 of 13 neighbouring pairs; copying back 19-24 -> ~9 ms. Picture checked in that scene only.
+# Ported from crashbashash/VIctory-proton (ScarLight #356).
 # VICTORY_RAY_OFF=all (not set here): the title still sends its ray-tracing passes while the structure builder is off,
 # so they trace empty structures; leaving them out is ~20% faster (boat checkpoint 104 -> 84 ms) and takes the white
 # blotches of reflections off some floors, at the cost of the passes' own look. The title's rtDynamicShadows=false
@@ -63,4 +68,5 @@ VICTORY_INDIRECT_WINDOW=1 VICTORY_RELAY_COPY=1 VICTORY_CARD_STEPS=1 VICTORY_INDI
 VICTORY_TITLE_PRIORITIES=0 VICTORY_CARD_AWAKE=1 VICTORY_SHOW_AFTER=0 VICTORY_AMBIENT=0.8 VICTORY_D3D12_DRED=light
 VICTORY_THIN=1 VICTORY_JOIN_PARTS=8 VICTORY_UPLOAD_AHEAD=1 VICTORY_TOLD_HOLES=1
 VICTORY_PORT_DESCRIPTORS=1 VICTORY_PORT_CBV=1 VICTORY_PORT_GUARD=1
-VICTORY_CARD_BUFFERS_MIN_MB=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_DSP_PASS=4 VICTORY_DSP_PASS_GAIN=4 VICTORY_DIRECT_PROTECT=1"
+VICTORY_CARD_BUFFERS_MIN_MB=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_DSP_PASS=4 VICTORY_DSP_PASS_GAIN=4 VICTORY_DIRECT_PROTECT=1
+VICTORY_WC_NO_BACK=1"

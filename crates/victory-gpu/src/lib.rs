@@ -107,6 +107,10 @@ mod upload;
 mod watch;
 #[cfg(windows)]
 mod texback;
+#[cfg(windows)]
+mod wc;
+#[cfg(windows)]
+pub use wc::title_memory_protection;
 
 #[cfg(windows)]
 pub use host::on_failure;
