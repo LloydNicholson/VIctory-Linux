@@ -59,6 +59,10 @@ SHOT_EVERY_MIN=3
 # X, FSR 4 quality, parked outdoors, one run switching it every 10 s (13 + 13 phases in the world): 74.7 -> 70.4 ms a
 # frame, faster in 13 of 13 neighbouring pairs; copying back 19-24 -> ~9 ms. Picture checked in that scene only.
 # Ported from crashbashash/VIctory-proton (ScarLight #356).
+# VICTORY_CARD_BUFFERS_MIN_KB=64: title buffers from 64 KiB up (not only from 1 MiB) get their copy in the card's
+# memory, so the card, not the CPU, looks for what shaders wrote in them: 31.5 MB a frame compared on the CPU -> none.
+# Series X, parked outdoors, separate runs at 1 MiB / 256 KiB / 64 KiB: 69.8 / 68.1 / 66.1 ms; picture the same, VRAM
+# 13.0 of 15 GB on a 16 GB card. Wins over VICTORY_CARD_BUFFERS_MIN_MB.
 # VICTORY_RAY_OFF=all (not set here): the title still sends its ray-tracing passes while the structure builder is off,
 # so they trace empty structures; leaving them out is ~20% faster (boat checkpoint 104 -> 84 ms) and takes the white
 # blotches of reflections off some floors, at the cost of the passes' own look. The title's rtDynamicShadows=false
@@ -69,4 +73,4 @@ VICTORY_TITLE_PRIORITIES=0 VICTORY_CARD_AWAKE=1 VICTORY_SHOW_AFTER=0 VICTORY_AMB
 VICTORY_THIN=1 VICTORY_JOIN_PARTS=8 VICTORY_UPLOAD_AHEAD=1 VICTORY_TOLD_HOLES=1
 VICTORY_PORT_DESCRIPTORS=1 VICTORY_PORT_CBV=1 VICTORY_PORT_GUARD=1
 VICTORY_CARD_BUFFERS_MIN_MB=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_DSP_PASS=4 VICTORY_DSP_PASS_GAIN=4 VICTORY_DIRECT_PROTECT=1
-VICTORY_WC_NO_BACK=1"
+VICTORY_WC_NO_BACK=1 VICTORY_CARD_BUFFERS_MIN_KB=64"
