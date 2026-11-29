@@ -36,6 +36,8 @@ mod profile;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod stacks;
 #[cfg(windows)]
+mod hooks;
+#[cfg(windows)]
 mod threads;
 #[cfg(windows)]
 mod thunks;
