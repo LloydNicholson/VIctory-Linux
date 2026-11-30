@@ -64,14 +64,6 @@ in that order of size:
 - **Cube reflections too blurred, wrong materials**: DXIL's `Log` is base 2, and
   normalized buffer codes were one step off.
 - **Every ray missed**: the dispatch flag that says counts are threads, not groups.
-- **Whole passes gone now and then with `VICTORY_THIN=1`** (the water, the haze; the
-  user saw it as textures popping in and out, worst in the top view before the player
-  stands there). A present returned before its frame was sent; the frame's lists were
-  still being translated and the title memory they read not copied, while the title
-  went into the next frame. `VICTORY_SUBMIT_FRAMES=0` (a present returns once its frame
-  is sent): 8-21% of top-view frames flickered before, 2-3% after, as with `THIN` off.
-  Waiting only for the translation was not enough (12-14%); `VICTORY_ASYNC_SUBMIT=1`
-  alone was clean. Mean frame +0.7 ms, slowest tenth +7 ms (moving A/B).
 
 - **Black walls on buildings** (the tower and shops in the top view before the player
   stands there; which ones changed from run to run). Their mesh programs take the vertex
