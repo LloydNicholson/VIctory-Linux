@@ -45,6 +45,14 @@ if [ "${SHOT_EVERY_MIN:-3}" != 0 ]; then
   ( sleep 60; while ps -eo args | grep -qE '^Z:.*victory\.exe run'; do "$HERE/play-shot.sh" timed >/dev/null 2>&1; sleep $(( ${SHOT_EVERY_MIN:-3} * 60 )); done ) &
   SHOOTER=$!
 fi
+# FULLSCREEN=1 (launcher.py's "Fullscreen" box): the game window goes fullscreen once it is there (needs wmctrl).
+if [ "${FULLSCREEN:-0}" = 1 ]; then
+  ( for _ in $(seq 120); do
+      id=$(wmctrl -l 2>/dev/null | awk '/\| VIctory/{print $1; exit}')
+      [ -n "$id" ] && { sleep 1; wmctrl -i -r "$id" -b add,fullscreen; exit; }
+      sleep 1
+    done ) &
+fi
 # RUN_ARGS in the conf (e.g. "--console series-s"): extra arguments for the run; unset: none.
 "$HERE/victory.sh" run "$GAME\\game_scarlett_master.exe" ${RUN_ARGS} --execute > "$LOG" 2>&1
 rc=$?; echo "exit $rc" >> "$LOG"

@@ -27,6 +27,15 @@ Everything here was worked out on one PC (see the top of the repository README).
 2. Copy `play.conf.example.sh` to `~/.local/share/victory-proton/play.conf` and set `REPO`, `GAME`, `MOUNT` and `PROTON`.
 3. Copy `victory.desktop.example.txt` to `~/.local/share/applications/victory.desktop` (and to the desktop) and fix its `Exec` paths.
 
+For a window of launch options before each start, point the `Exec` line at the launcher instead (it needs the
+system Python's PySide6, `python3-pyside6` on Fedora):
+`Exec=/usr/bin/python3 /path/to/VIctory-Linux/scripts/linux/launcher.py /path/to/play.conf`. It opens on that conf's
+switches and lets you pick the console profile, FSR 4 and its preset (or the title's own upscaler with its render
+scale and output size), the frame cap, fullscreen, the performance panel, the Vulkan driver, phone voices and any of
+the `VICTORY_*` switches the source reads (the Switches tab, with each one's comment from the source). It remembers
+the last choices and named profiles in `launcher/settings.json`, writes `launcher/launch.conf` (your conf, then the
+changes) and starts `play.sh` (the one beside it) with that. `launcher.py --dry-run` prints that conf without starting.
+
 `play.sh` checks the build and its two companion files, holds `game.lock` while you play (so scripted test runs
 keep off), keeps the last 10 logs in `play-logs/`, and takes a screenshot every few minutes while the game window
 is the active one (`play-shots/<session>/` with `index.txt`: fps and draws from the window title). Bind
