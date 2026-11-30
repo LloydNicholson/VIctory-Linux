@@ -43,7 +43,7 @@ FSR_PRESETS = {"quality": 2 / 3, "balanced": 1 / 1.7, "performance": 0.5}
 # the source's own comment. Numbers are the measurements of the notes in play.conf.example.sh.
 COMMON = [
     ("Speed", "VICTORY_THIN", "1, 0", "Faster submissions: list calls written on the title's threads, submissions prepared by ours (parked outdoors 67.4 -> 52.7 ms)."),
-    ("Speed", "VICTORY_SUBMIT_FRAMES", "1, 0", "0: a present returns once its frame is sent. Tried against the top-view pop-in with THIN=1: fewer drops, not none (branch popin-submit-frames-0)."),
+    ("Speed", "VICTORY_SUBMIT_FRAMES", "0, 1", "0: a present returns once its frame is sent. Needed with THIN=1, or water and haze passes go missing now and then (+0.7 ms)."),
     ("Speed", "VICTORY_TEXTURE_NO_WAIT", "1", "A texture upload not yet done does not hold up the frame."),
     ("Speed", "VICTORY_RELAY", "2, 1, 0", "How title memory reaches the card (play.ps1's 2)."),
     ("Speed", "VICTORY_RELAY_COPY", "1", "Relay copies over the card's copy queue."),
