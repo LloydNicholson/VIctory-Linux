@@ -3,12 +3,13 @@
 
 Opens on the switches of a play.sh conf (default: VICTORY_STATE/play-linux.conf, else VICTORY_STATE/play.conf), lets
 you change the console profile, the upscaler (FSR 4 and its preset, the title's own upscaler and its render scale, the
-output size), the frame cap, the on-screen panel, the Vulkan driver and any VICTORY_* switch, remembers what you
-picked (VICTORY_STATE/launcher/settings.json, with named profiles), and on Play writes VICTORY_STATE/launcher/
-launch.conf (the base conf, then your changes) and runs play.sh with it, so the lock, logs and screenshots stay as
-they are. play.sh: the one beside this file, else VICTORY_STATE/play.sh.
+output size), the frame cap, the on-screen panel, the Vulkan driver and any VICTORY_* switch, and on Play writes
+VICTORY_STATE/launcher/launch.conf (the base conf, then your changes) and runs play.sh with it, so the lock, logs and
+screenshots stay as they are. It always opens on the base conf as it is now: changes last for that start only, unless
+saved as a named profile (VICTORY_STATE/launcher/settings.json) and loaded again. play.sh: the one beside this file,
+else VICTORY_STATE/play.sh.
 
---dry-run: no window; print the conf it would write with the remembered settings and the command, start nothing.
+--dry-run: no window; print the conf it would write as it opens (the base conf) and the command, start nothing.
 Needs the system Python's PySide6 (Fedora: python3-pyside6).
 """
 import json
@@ -277,11 +278,7 @@ def source_docs(repo):
 
 
 def dry_run(argv):
-    base = Path(argv[0]) if argv else None
-    saved = load_settings().get("last") or {}
-    launch = Launch(base or saved.get("base_conf") or default_base_conf())
-    if saved and str(launch.base_conf) == saved.get("base_conf"):
-        launch.load_dict(saved)
+    launch = Launch(Path(argv[0]) if argv else default_base_conf())
     print(launch.conf_text())
     print("problems:", launch.problems() or "none")
     print("command:", ("FULLSCREEN=1 " if launch.fullscreen else "") + " ".join(launch.command(default_play_sh())))
@@ -304,15 +301,13 @@ def main(argv):
     app.setWindowIcon(QtGui.QIcon.fromTheme("applications-games"))
 
     settings = load_settings()
-    saved = settings.get("last") or {}
-    base = Path(args[0]) if args else Path(saved.get("base_conf") or default_base_conf())
+    settings.pop("last", None)  # older versions reopened on the last choices; the base conf is the default now
+    base = Path(args[0]) if args else default_base_conf()
     if not base.is_file():
         QtWidgets.QMessageBox.critical(None, "Victory", f"No launcher settings at {base}.\n"
                                        "Copy scripts/linux/play.conf.example.sh there and edit it.")
         return 1
     launch = Launch(base)
-    if saved and Path(saved.get("base_conf", "")) == base:
-        launch.load_dict(saved)
     repo = launch.base.get("REPO") or str(HERE.parent.parent)
     all_names, docs = source_docs(repo)
 
@@ -962,25 +957,20 @@ def main(argv):
     b_reset.clicked.connect(reset)
     fill_profiles()
 
-    def remember():
-        settings["last"] = launch.to_dict()
-        save_settings(settings)
-
     def play():
         set_extra()
         if launch.problems() or game_busy():
             update_status()
             return
-        remember()
         launch.write_conf()
         subprocess.Popen(launch.command(play_sh), env=launch.env(), start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         app.quit()
 
     b_play.clicked.connect(play)
-    b_quit.clicked.connect(lambda: (remember(), app.quit()))
+    b_quit.clicked.connect(app.quit)
     QtGui.QShortcut(QtGui.QKeySequence("Return"), win, activated=lambda: b_play.isEnabled() and play())
-    QtGui.QShortcut(QtGui.QKeySequence("Escape"), win, activated=lambda: (remember(), app.quit()))
+    QtGui.QShortcut(QtGui.QKeySequence("Escape"), win, activated=app.quit)
     # The lock can change while the window is open.
     timer = QtCore.QTimer(win, interval=2000, timeout=update_status)
     timer.start()
