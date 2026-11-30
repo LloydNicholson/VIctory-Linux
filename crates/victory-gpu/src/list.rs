@@ -203,6 +203,29 @@ impl Detached {
     pub(crate) fn host(&self) -> &crate::host::HostList {
         &self.host
     }
+
+    /// The card has run it: the dynamic descriptor slots its tables were
+    /// made in go back now ([`slots_at_landing`]).
+    pub(crate) fn tables_done(&mut self) {
+        self._state.tables_done();
+    }
+}
+
+/// Whether a flight's dynamic descriptor slots go back when it has landed
+/// (the card has run it), not with the reset of its lists a bury lag later
+/// (`crate::host::bury_lag`, 64 submissions, about two frames): the lag is
+/// for memory and objects the commands named, and the slots are only read
+/// by the card. Held for the lag, the slots of the top view over the town
+/// (155,000 a frame, 25,000 tables) left 223,000 of 852,000 free without
+/// `VICTORY_THIN`, and ran out with it: the frames' tables were refused and
+/// whole passes (water, haze) went missing for a frame.
+/// With it the top view kept 540,000 slots free and none were refused, in
+/// every scene test of 2026-11-30. On by default;
+/// `VICTORY_SLOTS_AT_LANDING=0`: with the reset, as before.
+#[cfg(windows)]
+pub(crate) fn slots_at_landing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_SLOTS_AT_LANDING").map_or(true, |v| v.trim() != "0"))
 }
 
 /// A host list that has run and waits to be used again, and the bytes of

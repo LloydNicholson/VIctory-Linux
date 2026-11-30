@@ -77,6 +77,15 @@ in that order of size:
   A texture's head is now no longer than the texture (`VICTORY_STALE_HEAD_FIT=0`: as
   before). Black in every run without, in none with (2 + 3 alternated).
 
+- **Whole passes missing for a frame with `VICTORY_THIN`** (water gone to the seabed, the haze, in the top view
+  over the town). Draws whose descriptor tables found no free dynamic slots were dropped: the top view asks for
+  25,000 tables (155,000 slots) a frame, and a flight kept its slots until its lists were reset a bury lag later
+  (64 submissions, about two frames), so THIN's deeper queue ran the 852,000 out (630 free, 242-400 tables
+  refused). The slots now go back when the flight lands (`VICTORY_SLOTS_AT_LANDING`, on by default): 540,000 stay
+  free and none are refused. Scene tests (`scripts/linux/scenes`, RT on, 2026-11-30): THIN with it 0 one-frame
+  drops in 5 fly-overs (without THIN 3 in 4, a cause of their own); fly-over 9.2 to 12.4 fps, the apartment 10.2
+  to 14.0, the opening 12.3 to 15.7.
+
 ## Measured and not worth it
 
 - Unordered early pipelines for everything (AMD's compiler crashed).
