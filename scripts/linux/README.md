@@ -37,6 +37,12 @@ opens on your conf as it is now; changes last for that start only, unless saved 
 (`launcher/settings.json`). Play writes `launcher/launch.conf` (your conf, then the changes) and starts `play.sh` (the
 one beside it) with that. `launcher.py --dry-run` prints that conf without starting.
 
+Run by an agent (`CLAUDECODE=1` or `AI_AGENT` set, as Claude Code sets for what it runs), with `--play` or
+`VICTORY_LAUNCHER=skip`, or with no display, it shows no window: it starts the conf as it is, with any `NAME=value`
+arguments on top (`NAME=` unsets one; `--fullscreen` for fullscreen), runs `play.sh` in the foreground and returns
+its exit code, e.g. `launcher.py ~/.local/share/victory-proton/play-linux.conf VICTORY_LIBRARY_TRIM=0`.
+`VICTORY_LAUNCHER=window` shows the window anyway.
+
 `play.sh` checks the build and its two companion files, holds `game.lock` while you play (so scripted test runs
 keep off), keeps the last 10 logs in `play-logs/`, and takes a screenshot every few minutes while the game window
 is the active one (`play-shots/<session>/` with `index.txt`: fps and draws from the window title). Bind

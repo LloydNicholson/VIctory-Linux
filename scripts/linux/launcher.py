@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-"""launcher.py [base.conf] [--dry-run]: a settings window before the game starts.
+"""launcher.py [base.conf] [NAME=value ...] [--play] [--fullscreen] [--dry-run]: a settings window before the game
+starts.
 
 Opens on the switches of a play.sh conf (default: VICTORY_STATE/play-linux.conf, else VICTORY_STATE/play.conf), lets
 you change the console profile, the upscaler (FSR 4 and its preset, the title's own upscaler and its render scale, the
@@ -9,8 +10,16 @@ screenshots stay as they are. It always opens on the base conf as it is now: cha
 saved as a named profile (VICTORY_STATE/launcher/settings.json) and loaded again. play.sh: the one beside this file,
 else VICTORY_STATE/play.sh.
 
---dry-run: no window; print the conf it would write as it opens (the base conf) and the command, start nothing.
-Needs the system Python's PySide6 (Fedora: python3-pyside6).
+No window (the base conf as it is, then the NAME=value arguments; NAME= with nothing after it unsets NAME), play.sh
+run in the foreground and its exit code returned, when:
+  --play, or VICTORY_LAUNCHER=skip, is given;
+  an agent runs it (CLAUDECODE=1 or AI_AGENT set, as Claude Code sets for what it runs), so a scripted start never
+    waits on a window nobody sees; VICTORY_LAUNCHER=window shows the window anyway;
+  there is no display (neither WAYLAND_DISPLAY nor DISPLAY).
+--fullscreen: FULLSCREEN=1 for play.sh (the window's "Fullscreen" box). VICTORY_PLAY_SH: another play.sh (tests).
+--dry-run: no window; print the conf it would write (the base conf and the NAME=value arguments) and the command,
+start nothing.
+Needs the system Python's PySide6 (Fedora: python3-pyside6) for the window only.
 """
 import json
 import os
@@ -108,6 +117,8 @@ def default_base_conf():
 
 
 def default_play_sh():
+    if os.environ.get("VICTORY_PLAY_SH"):
+        return Path(os.environ["VICTORY_PLAY_SH"])
     for p in (HERE / "play.sh", STATE / "play.sh"):
         if p.is_file():
             return p
@@ -277,21 +288,75 @@ def source_docs(repo):
     return sorted(names), {k: v[1] for k, v in docs.items()}
 
 
+SETTING = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def split_args(argv):
+    """(base conf or None, [(NAME, value or None)], {--flags})."""
+    flags = {a for a in argv if a.startswith("--")}
+    sets = [(a.split("=", 1)[0], a.split("=", 1)[1] or None) for a in argv if SETTING.match(a)]
+    rest = [a for a in argv if not a.startswith("--") and not SETTING.match(a)]
+    return (Path(rest[0]) if rest else None), sets, flags
+
+
+def headless_launch(argv):
+    base, sets, flags = split_args(argv)
+    launch = Launch(base or default_base_conf())
+    for name, value in sets:
+        launch.set(name, value)
+    launch.fullscreen = "--fullscreen" in flags
+    return launch
+
+
+def skip_window(flags):
+    """Why no window is shown (empty: show it)."""
+    asked = os.environ.get("VICTORY_LAUNCHER", "")
+    if "--play" in flags or asked == "skip":
+        return "asked (--play or VICTORY_LAUNCHER=skip)"
+    if asked == "window":
+        return ""
+    if os.environ.get("CLAUDECODE") == "1" or os.environ.get("AI_AGENT"):
+        return "an agent runs it (CLAUDECODE/AI_AGENT; VICTORY_LAUNCHER=window shows the window anyway)"
+    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        return "no display"
+    return ""
+
+
 def dry_run(argv):
-    launch = Launch(Path(argv[0]) if argv else default_base_conf())
+    launch = headless_launch(argv)
     print(launch.conf_text())
     print("problems:", launch.problems() or "none")
     print("command:", ("FULLSCREEN=1 " if launch.fullscreen else "") + " ".join(launch.command(default_play_sh())))
     return 0
 
 
+def play_now(argv, why):
+    """The launch without a window: play.sh in the foreground, its exit code returned."""
+    launch = headless_launch(argv)
+    problems = launch.problems() + ([game_busy()] if game_busy() else [])
+    if problems:
+        for p in problems:
+            print(f"launcher: {p}", file=sys.stderr)
+        return 1
+    launch.write_conf()
+    changed = [f"{n}={v}" if v is not None else f"{n} unset" for n, v in split_args(argv)[1]]
+    print(f"launcher: no window ({why}); {launch.base_conf}" + (f" with {' '.join(changed)}" if changed else "")
+          + f"; {default_play_sh()} {LAUNCH_CONF}", file=sys.stderr)
+    sys.stderr.flush()
+    return subprocess.run(launch.command(default_play_sh()), env=launch.env()).returncode
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # The window.
 
 def main(argv):
-    args = [a for a in argv if not a.startswith("--")]
-    if "--dry-run" in argv:
-        return dry_run(args)
+    base_arg, _, flags = split_args(argv)
+    args = [str(base_arg)] if base_arg else []
+    if "--dry-run" in flags:
+        return dry_run(argv)
+    why = skip_window(flags)
+    if why:
+        return play_now(argv, why)
     from PySide6 import QtCore, QtGui, QtWidgets
     Qt = QtCore.Qt
 
@@ -308,6 +373,9 @@ def main(argv):
                                        "Copy scripts/linux/play.conf.example.sh there and edit it.")
         return 1
     launch = Launch(base)
+    for name, value in split_args(argv)[1]:
+        launch.set(name, value)
+    launch.fullscreen = "--fullscreen" in flags
     repo = launch.base.get("REPO") or str(HERE.parent.parent)
     all_names, docs = source_docs(repo)
 
