@@ -120,6 +120,17 @@ pub fn flow(
                 continue;
             }
             line(&format!("list {here} of submission {i}"));
+            // Diagnostics: `VICTORY_FLOW_SHOW_SLOTS=<heap>:<slot>,...` prints
+            // those slots as they are at this list.
+            if let Ok(show) = std::env::var("VICTORY_FLOW_SHOW_SLOTS") {
+                for item in show.split(',') {
+                    if let Some((h, at)) = item.trim().split_once(':')
+                        && let (Ok(h), Ok(at)) = (h.parse::<u32>(), at.parse::<u32>())
+                    {
+                        line(&format!("  shown slot {h}:{at}: {}", slot_text(&slot_at(h, at), &called)));
+                    }
+                }
+            }
             let mut pso = NONE;
             let mut compute = false;
             let mut heap = NONE;
@@ -358,6 +369,43 @@ impl Player {
             let called = self.called(id);
             // The planes of depth formats come back as these.
             let format = if matches!(f.Format.0, 39 | 53 | 60) { f.Format.0 } else { own };
+            // Block-compressed (diagnostics): the blocks' bytes, how many are
+            // all zeros, and for BC1 the mean of each block's first colour.
+            if (70..=99).contains(&format) {
+                let block = if matches!(format, 70..=72 | 79..=81) { 8usize } else { 16 };
+                let Some(all) = self.contents_of(id, sub)? else {
+                    continue;
+                };
+                let (across, down) = ((f.Width as usize).div_ceil(4), (f.Height as usize).div_ceil(4));
+                let (mut zero, mut n, mut sum) = (0u64, 0u64, [0f64; 3]);
+                let mut raw = Vec::new();
+                for y in 0..down * f.Depth as usize {
+                    let from = y * f.RowPitch as usize;
+                    let Some(row) = all.get(from..from + across * block) else { break };
+                    raw.extend_from_slice(row);
+                    for b in row.chunks_exact(block) {
+                        n += 1;
+                        zero += u64::from(b.iter().all(|&x| x == 0));
+                        if block == 8 {
+                            let c = u16::from_le_bytes([b[0], b[1]]);
+                            sum[0] += f64::from(c >> 11) / 31.0;
+                            sum[1] += f64::from((c >> 5) & 63) / 63.0;
+                            sum[2] += f64::from(c & 31) / 31.0;
+                        }
+                    }
+                }
+                let mean = sum.map(|v| v / n.max(1) as f64);
+                say(format!(
+                    "{called}.{sub}: {}x{} format {format}: {n} blocks, {:.1}% all zeros, BC1 first colours' mean {mean:.3?}",
+                    f.Width,
+                    f.Height,
+                    zero as f64 * 100.0 / n.max(1) as f64
+                ));
+                if images.raw {
+                    std::fs::write(images.folder.join(format!("{id:05}.{sub}_f{format}_{}x{}.bin", f.Width, f.Height)), &raw)?;
+                }
+                continue;
+            }
             let Some(bytes) = texel_bytes(format) else {
                 say(format!("{called}.{sub}: format {format} is not shown"));
                 continue;

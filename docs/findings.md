@@ -73,6 +73,18 @@ in that order of size:
   Waiting only for the translation was not enough (12-14%); `VICTORY_ASYNC_SUBMIT=1`
   alone was clean. Mean frame +0.7 ms, slowest tenth +7 ms (moving A/B).
 
+- **Black walls on buildings** (the tower and shops in the top view before the player
+  stands there; which ones changed from run to run). Their mesh programs take the vertex
+  colour from a material's palette, a one-dimensional texture of a kilobyte the title
+  places itself and copies into its frame allocator's slots for every frame's draws. The
+  rule that makes older placed views stale gave every texture the first 4 KiB of its
+  memory, so palettes packed a kilobyte apart made each other stale as they were
+  written: their slots read nothing, the vertex colour was zero, the walls black. Found
+  with a frame capture and the replay: the material shader with its outputs swapped for
+  its inputs (`--shaders`), the palette slot null, then a per-slot history in the game.
+  A texture's head is now no longer than the texture (`VICTORY_STALE_HEAD_FIT=0`: as
+  before). Black in every run without, in none with (2 + 3 alternated).
+
 ## Measured and not worth it
 
 - Unordered early pipelines for everything (AMD's compiler crashed).

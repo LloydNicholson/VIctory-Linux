@@ -642,6 +642,30 @@ pub(crate) enum Rule {
 /// none starts closer than 0x2000 to the one before it.)
 const HEAD: u64 = 4096;
 
+/// Whether the head [`Rule::Start`] gives a texture is at most the texture's
+/// own length (on; `VICTORY_STALE_HEAD_FIT=0`: always [`HEAD`], as before;
+/// `VICTORY_AB` may name it).
+///
+/// With a whole 4 KiB each, the title's materials' palettes (textures of one
+/// dimension, a kilobyte or less, packed one after the other) made each
+/// other stale as the title wrote them into its frame allocator's slots for
+/// every frame's draws: their slots were made null. The mesh programs of
+/// buildings take their vertex colour from such a palette, read by index;
+/// with nothing there it was zero, and those buildings' walls drew black
+/// (the top view before the player stands there; capture bld/capture-1,
+/// draw 84:619: palette slot null, `COLOR1` 0). Three runs with this, two
+/// without, alternated: black walls in every run without, none with.
+fn head_fit() -> bool {
+    #[cfg(windows)]
+    {
+        crate::toggled!("VICTORY_STALE_HEAD_FIT")
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 impl Spans {
     /// The bytes of title memory a placed texture with the resource
     /// description `desc` takes (`crate::resource::placed_bytes`).
@@ -688,6 +712,15 @@ impl Spans {
             Rule::Start => self
                 .by_start
                 .range(start.saturating_sub(HEAD - 1)..start.saturating_add(HEAD))
+                // The head a texture owns is no longer than the texture
+                // ([`head_fit`]).
+                .filter(|(at, span)| {
+                    let (at, old_end) = (**at, span.0);
+                    let head = |from: u64, to: u64| HEAD.min(to.saturating_sub(from)).max(1);
+                    !head_fit()
+                        || (at <= start && start < at.saturating_add(head(at, old_end)))
+                        || (start <= at && at < start.saturating_add(head(start, end)))
+                })
                 .map(|(at, _)| *at)
                 .collect(),
             Rule::Overlap | Rule::Never => self.overlapping(start, end),
@@ -6118,6 +6151,27 @@ void BY_FLOATS_OR_NOT(uint3 id : SV_DispatchThreadID) {
         // A draw makes a slot of the second texture: it is one of them.
         assert!(spans.note(9, b, b + 0x2c000, false).is_empty());
         assert_eq!(spans.by_slot.get(&9), Some(&b));
+    }
+
+    /// The materials' palettes: textures of a kilobyte, one right after the
+    /// other, each written again and again: each keeps its slots
+    /// ([`head_fit`]; with whole 4 KiB heads they made each other stale).
+    #[test]
+    fn small_textures_side_by_side_stay() {
+        let mut spans = Spans::default();
+        let at = 0xd_9933_8000u64;
+        for round in 0..3 {
+            for k in 0..8u64 {
+                let start = at + k * 0x400;
+                assert!(spans.note(100 * round + k as u32, start, start + 0x400, true).is_empty(), "palette {k}");
+            }
+        }
+        // The same start with another length still replaces it, and a
+        // longer texture there the next one inside its own first bytes too.
+        // (Every slot each was written from in the rounds.)
+        let mut stale = spans.note(999, at, at + 0x800, true);
+        stale.sort_unstable();
+        assert_eq!(stale, [0, 1, 100, 101, 200, 201]);
     }
 
     /// A texture written where another starts replaces it: at the same
