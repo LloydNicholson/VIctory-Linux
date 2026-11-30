@@ -67,6 +67,11 @@ SHOT_EVERY_MIN=3
 # one-dimensional). Without it the near ground's terrain colour draws, whose records leave y and z 0, run empty and the
 # sand within ~30-40 m of the player is flat grey. Series X, frozen save on the beach, two alternated off/on pairs:
 # grey every time without, textured sand every time with; the rest of the picture and the frame rate the same.
+# VICTORY_SUBMIT_FRAMES=0: a present returns only once its own frame is sent. Needed with VICTORY_THIN=1: the frame's
+# lists are translated, and the title memory they read is copied, on threads of ours after the title's calls; with
+# the default (1) the title went on into the next frame first, and whole passes (the water, the haze) went now and
+# then. Top view of a town save, 25 s scored for flicker: 8-21% of frames with the default, 2-3% with 0 (as with THIN
+# off). Moving A/B on the bench save: mean frame +0.7 ms, slowest tenth +7 ms.
 # VICTORY_RAY_OFF=all (not set here): the title still sends its ray-tracing passes while the structure builder is off,
 # so they trace empty structures; leaving them out is ~20% faster (boat checkpoint 104 -> 84 ms) and takes the white
 # blotches of reflections off some floors, at the cost of the passes' own look. The title's rtDynamicShadows=false
@@ -77,4 +82,4 @@ VICTORY_TITLE_PRIORITIES=0 VICTORY_CARD_AWAKE=1 VICTORY_SHOW_AFTER=0 VICTORY_AMB
 VICTORY_THIN=1 VICTORY_JOIN_PARTS=8 VICTORY_UPLOAD_AHEAD=1 VICTORY_TOLD_HOLES=1
 VICTORY_PORT_DESCRIPTORS=1 VICTORY_PORT_CBV=1 VICTORY_PORT_GUARD=1
 VICTORY_CARD_BUFFERS_MIN_MB=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_DSP_PASS=4 VICTORY_DSP_PASS_GAIN=4 VICTORY_DIRECT_PROTECT=1
-VICTORY_WC_NO_BACK=1 VICTORY_CARD_BUFFERS_MIN_KB=64 VICTORY_MESH_X_ONLY=1"
+VICTORY_WC_NO_BACK=1 VICTORY_CARD_BUFFERS_MIN_KB=64 VICTORY_MESH_X_ONLY=1 VICTORY_SUBMIT_FRAMES=0"

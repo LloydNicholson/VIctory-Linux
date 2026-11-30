@@ -64,6 +64,14 @@ in that order of size:
 - **Cube reflections too blurred, wrong materials**: DXIL's `Log` is base 2, and
   normalized buffer codes were one step off.
 - **Every ray missed**: the dispatch flag that says counts are threads, not groups.
+- **Whole passes gone now and then with `VICTORY_THIN=1`** (the water, the haze; the
+  user saw it as textures popping in and out, worst in the top view before the player
+  stands there). A present returned before its frame was sent; the frame's lists were
+  still being translated and the title memory they read not copied, while the title
+  went into the next frame. `VICTORY_SUBMIT_FRAMES=0` (a present returns once its frame
+  is sent): 8-21% of top-view frames flickered before, 2-3% after, as with `THIN` off.
+  Waiting only for the translation was not enough (12-14%); `VICTORY_ASYNC_SUBMIT=1`
+  alone was clean. Mean frame +0.7 ms, slowest tenth +7 ms (moving A/B).
 
 ## Measured and not worth it
 
@@ -72,7 +80,14 @@ in that order of size:
 - Mapping pages on sixteen threads: no more pages mapped, frames longer.
 - Scalar buffer loads four dwords a call (`VICTORY_SHADER_OPT=127`): no gain on this card.
 - Wave sizes, fused multiply-adds, fast reciprocals, raw picked buffers, leaving out
-  barriers: nothing to 0.1 ms each. Exact RDNA float rules (`VICTORY_RDNA_FLOAT`): 0.8 ms.
+  barriers: nothing to 0.1 ms each. (Again 2026-11-29 in a replay of the frame: all 1,127
+  unordered-access barriers left out, 0.5 ms of 38 and a broken picture; joining barrier
+  calls, nothing. The 4 ms "barriers" of detailed timing is the drain of the work before
+  them.) Exact RDNA float rules (`VICTORY_RDNA_FLOAT`): 0.8 ms.
+- The upscaling (FSR 4) recorded on our translating thread instead of waiting there for
+  the list to be translated (9 ms a frame of the title's recording thread), and the queue
+  of textures' lock tried again before sleeping (55 ms a frame of threads asleep on it):
+  frames as before, parked (2026-11-29; the patch is kept outside the tree).
 - Running the console's shader code natively on the card: the Windows driver takes no raw
   code, the two generations differ, and a Vulkan host layer ends at the same compiler. What
   is left to gain from shader code was guessed at under 1 ms.
