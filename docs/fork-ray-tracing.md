@@ -159,6 +159,21 @@ fork's constant.
 | `VICTORY_AMBIENT=constant:<level>` | the same light everywhere |
 | `VICTORY_AMBIENT_SHADE=<strength>,<metres>` | the creases (1,0.6) |
 | `VICTORY_AMBIENT_AIR=<multiple>` | what the air scatters is bounded by a multiple of the light around (off: the brown veil in the day room stays with it, light-14) |
+| `VICTORY_AMBIENT_MIRROR=<multiple>` | what a missed reflection ray brings is bounded by a multiple of the light around (unset: 2; 0: the sky, as the title has it) |
+
+Reflections: the title's reflection rays go through a screen-space step
+(`CS_RayPrePass_Opaque_SSR`), then the trace (`CS_RaytraceVBuffer_*`), which
+without structures marks every one a miss; `CS_RayMiss` gives a miss the sky's
+light, into a half-size image (R11G11B10, table place 1 + 104 dwords), which
+`CS_SpatialFilter_Std` and `CS_TemporalResolve2_*` carry to the picture.
+Indoors that made every floor a mirror of the sky: the stilt house's wooden
+floor, 0.04 (its specular share) of a sky 50 times the room's light, came out
+blue-white and streaky (capture `rtfloor`, 2026-11-30, `--pixel` on the
+floor). Right after `CS_RayMiss` (an indirect dispatch) the image is bounded
+by the multiple of the light around that place on the screen (the points of
+the gather above, the frame before), taking the room's tint as far as it is
+cut. Outdoors the sky is on the screen and in the light around, so the sea
+and glass keep it. Only images of the picture's shape (not the probes' atlas).
 
 It is off while the builder runs.
 
